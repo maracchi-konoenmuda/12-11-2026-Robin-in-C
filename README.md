@@ -1,5 +1,7 @@
 # Robin Live Body Viewer
 
+**English** | [简体中文](README.zh-CN.md)
+
 A standalone, real-time 3D viewer for Robin built in pure **C11 + Direct3D 11 (HLSL)**.  
 No installation, game engine, Python, or external DLLs required.
 
