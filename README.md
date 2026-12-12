@@ -150,4 +150,4 @@ python -m http.server 8080 --directory web
 ## 开源协议与版权声明
 
 - **源代码**：本项目所有原创源代码（`core/`、`renderer/`、`native/`、`tools/` 及 `web/` 前端代码）基于 [**Apache License 2.0**](LICENSE) 开源。
-- **角色美术资源**：`web/assets/` 中的模型、骨骼、动画与贴图资源（知更鸟 / Robin，出自《崩坏：星穹铁道》）版权归 **米哈游 / HoYoverse / COGNOSPHERE** 所有，**不适用** Apache-2.0 协议，仅用于非商业性质的同人交流、学习与实时渲染技术研究，详见 [NOTICE](NOTICE)。
+- **游戏与角色美术资源**：`web/assets/` 中的模型、骨骼、动画、渲染参数与贴图资源（涉及《崩坏：星穹铁道》知更鸟 / Robin 与《绝区零》相关美术资产）版权归 **米哈游 / HoYoverse / COGNOSPHERE** 所有，**不适用** Apache-2.0 协议，仅用于非商业性质的同人交流、学习与实时渲染技术研究，详见 [NOTICE](NOTICE)。

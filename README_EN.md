@@ -149,4 +149,4 @@ python -m http.server 8080 --directory web
 ## License & Asset Notice
 
 - **Source Code**: All original source code (`core/`, `renderer/`, `native/`, `tools/`, and web frontend code under `web/`) is licensed under the [**Apache License 2.0**](LICENSE).
-- **Character Assets**: The 3D model, rig, animation, and texture assets under `web/assets/` (Robin from *Honkai: Star Rail*) are the intellectual property of **COGNOSPHERE / HoYoverse / miHoYo**. They are **not** covered by Apache-2.0 and are included strictly for non-commercial fan, educational, and real-time rendering research purposes. See [NOTICE](NOTICE) for details.
+- **Game & Character Assets**: The 3D model, rig, animation, look/shader reference, and texture assets under `web/assets/` (derived from *Honkai: Star Rail* — Robin — and *Zenless Zone Zero*) are the intellectual property of **COGNOSPHERE / HoYoverse / miHoYo**. They are **not** covered by Apache-2.0 and are included strictly for non-commercial fan, educational, and real-time rendering research purposes. See [NOTICE](NOTICE) for details.
