@@ -44,7 +44,7 @@
   typedef int GLint, GLsizei; typedef float GLfloat; typedef double GLdouble; typedef char GLchar;
   typedef ptrdiff_t GLintptr, GLsizeiptr;
   enum {
-      GL_FALSE=0, GL_TRUE=1, GL_NONE=0, GL_ZERO=0, GL_ONE=1, GL_TRIANGLES=0x0004, GL_LESS=0x0201,
+      GL_FALSE=0, GL_TRUE=1, GL_NONE=0, GL_NO_ERROR=0, GL_ZERO=0, GL_ONE=1, GL_TRIANGLES=0x0004, GL_LESS=0x0201,
       GL_ONE_MINUS_SRC_ALPHA=0x0303, GL_FRONT=0x0404, GL_BACK=0x0405, GL_CCW=0x0901, GL_CULL_FACE=0x0B44,
       GL_DEPTH_TEST=0x0B71, GL_BLEND=0x0BE2, GL_UNPACK_ALIGNMENT=0x0CF5, GL_MAX_TEXTURE_SIZE=0x0D33,
       GL_TEXTURE_2D=0x0DE1, GL_UNSIGNED_BYTE=0x1401, GL_UNSIGNED_SHORT=0x1403, GL_UNSIGNED_INT=0x1405,
@@ -52,7 +52,7 @@
       GL_VENDOR=0x1F00, GL_RENDERER=0x1F01, GL_EXTENSIONS=0x1F03, GL_NEAREST=0x2600, GL_LINEAR=0x2601,
       GL_LINEAR_MIPMAP_LINEAR=0x2703, GL_TEXTURE_MAG_FILTER=0x2800, GL_TEXTURE_MIN_FILTER=0x2801,
       GL_TEXTURE_WRAP_S=0x2802, GL_TEXTURE_WRAP_T=0x2803, GL_REPEAT=0x2901, GL_RGBA8=0x8058,
-      GL_CLAMP_TO_EDGE=0x812F, GL_DEPTH_COMPONENT16=0x81A5, GL_DEPTH_COMPONENT24=0x81A6,
+      GL_CLAMP_TO_EDGE=0x812F, GL_TEXTURE_MAX_LEVEL=0x813D, GL_DEPTH_COMPONENT16=0x81A5, GL_DEPTH_COMPONENT24=0x81A6,
       GL_NUM_EXTENSIONS=0x821D, GL_TEXTURE0=0x84C0, GL_RGBA16F=0x881A, GL_TEXTURE_COMPARE_MODE=0x884C,
       GL_ARRAY_BUFFER=0x8892, GL_ELEMENT_ARRAY_BUFFER=0x8893, GL_STREAM_DRAW=0x88E0, GL_STATIC_DRAW=0x88E4,
       GL_DYNAMIC_DRAW=0x88E8, GL_UNIFORM_BUFFER=0x8A11, GL_FRAGMENT_SHADER=0x8B30, GL_VERTEX_SHADER=0x8B31,
@@ -67,7 +67,7 @@
       X(void,Enable,(GLenum)) X(void,Disable,(GLenum)) X(void,Clear,(GLbitfield)) X(void,ClearColor,(GLfloat,GLfloat,GLfloat,GLfloat)) \
       X(void,ClearDepth,(GLdouble)) X(void,Viewport,(GLint,GLint,GLsizei,GLsizei)) X(void,DepthFunc,(GLenum)) X(void,DepthMask,(GLboolean)) \
       X(void,FrontFace,(GLenum)) X(void,CullFace,(GLenum)) X(void,BlendFunc,(GLenum,GLenum)) X(void,ColorMask,(GLboolean,GLboolean,GLboolean,GLboolean)) \
-      X(void,PixelStorei,(GLenum,GLint)) X(void,GetIntegerv,(GLenum,GLint*)) X(void,GetFloatv,(GLenum,GLfloat*)) \
+      X(void,PixelStorei,(GLenum,GLint)) X(void,GetIntegerv,(GLenum,GLint*)) X(void,GetFloatv,(GLenum,GLfloat*)) X(GLenum,GetError,(void)) \
       X(const GLubyte*,GetString,(GLenum)) X(const GLubyte*,GetStringi,(GLenum,GLuint)) X(void,GenBuffers,(GLsizei,GLuint*)) \
       X(void,DeleteBuffers,(GLsizei,const GLuint*)) X(void,BindBuffer,(GLenum,GLuint)) X(void,BufferData,(GLenum,GLsizeiptr,const void*,GLenum)) \
       X(void,BufferSubData,(GLenum,GLintptr,GLsizeiptr,const void*)) X(void,BindBufferBase,(GLenum,GLuint,GLuint)) \
@@ -135,8 +135,8 @@ struct DrawGL {
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vb_static, vb_dyn, ib, ib_shell, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
-    GLuint tex[ROBIN_MAX_TEX], tex_white, samp_lin, samp_nearest, samp_shadow, prog[P_COUNT];
-    uint8_t tex_external[ROBIN_MAX_TEX];
+    GLuint tex[ROBIN_MAX_TEX], tex_white, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, prog[P_COUNT];
+    uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
 };
@@ -307,7 +307,11 @@ static GLuint make_sampler(GLint minf, GLint magf, GLint wrap, float aniso, int 
     GLuint s = 0; glGenSamplers(1, &s);
     glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf); glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, magf);
     glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap); glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap);
+#if !ROBIN_GL_ES
     if (aniso > 1.0f) glSamplerParameterf(s, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso);
+#else
+    (void)aniso;
+#endif
     if (no_cmp) glSamplerParameteri(s, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     return s;
 }
@@ -371,6 +375,7 @@ static int build_color_fbos(DrawGL *d, int w, int h, int hdr_mode, int samples)
 {
     static const GLenum IFMT[3] = {GL_RGBA8, GL_RGBA16F, GL_R11F_G11F_B10F}, FMT[3] = {GL_RGBA, GL_RGBA, GL_RGB},
                         TYPE[3] = {GL_UNSIGNED_BYTE, GL_HALF_FLOAT, GL_UNSIGNED_INT_10F_11F_11F_REV};
+    while (glGetError() != GL_NO_ERROR) {}
     glGenFramebuffers(1, &d->resolve_fbo); glGenTextures(1, &d->resolve_tex);
     glBindTexture(GL_TEXTURE_2D, d->resolve_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, (GLint)IFMT[hdr_mode], w, h, 0, FMT[hdr_mode], TYPE[hdr_mode], NULL);
@@ -378,14 +383,14 @@ static int build_color_fbos(DrawGL *d, int w, int h, int hdr_mode, int samples)
     glBindFramebuffer(GL_FRAMEBUFFER, d->resolve_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, d->resolve_tex, 0);
     if (samples < 2) d->resolve_depth_rb = attach_depth_rb(w, h, 0);
-    int ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    int ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
     if (ok && samples >= 2) {
         glGenFramebuffers(1, &d->msaa_fbo); glGenRenderbuffers(1, &d->msaa_color_rb);
         glBindFramebuffer(GL_FRAMEBUFFER, d->msaa_fbo); glBindRenderbuffer(GL_RENDERBUFFER, d->msaa_color_rb);
         glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, IFMT[hdr_mode], w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, d->msaa_color_rb);
         d->msaa_depth_rb = attach_depth_rb(w, h, samples);
-        ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return ok ? 0 : -1;
@@ -398,7 +403,8 @@ static int create_color_fbos_adaptive(DrawGL *d)
     if (d->h < 1) d->h = 1;
     int s = d->profile.msaa_samples;
     if (d->profile.use_hdr_f16) {
-        if (d->caps.has_r11f_rt    && build_color_fbos(d, d->w, d->h, 2, s) == 0) return 0;
+        int allow_r11f = d->caps.has_r11f_rt && !(d->caps.is_mobile && s >= 2);
+        if (allow_r11f             && build_color_fbos(d, d->w, d->h, 2, s) == 0) return 0;
         destroy_color_fbos(d);
         if (d->caps.has_rgba16f_rt && build_color_fbos(d, d->w, d->h, 1, s) == 0) return 0;
         destroy_color_fbos(d);
@@ -436,9 +442,10 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     if (create_programs(d, err, el) || create_geometry(d, pk, err, el)) { draw_gl_destroy(d); return NULL; }
 
     float aniso = (d->caps.has_aniso && d->caps.max_aniso > 1.0f) ? (d->caps.max_aniso > 16.0f ? 16.0f : d->caps.max_aniso) : 1.0f;
-    d->samp_lin     = make_sampler(GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, aniso, 0);
-    d->samp_nearest = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 0);
-    d->samp_shadow  = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 1);
+    d->samp_lin       = make_sampler(GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, aniso, 0);
+    d->samp_lin_nomip = make_sampler(GL_LINEAR, GL_LINEAR, GL_REPEAT, 1.0f, 0);
+    d->samp_nearest   = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 0);
+    d->samp_shadow    = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 1);
 
     static const uint8_t WHITE[4] = {255, 255, 255, 255};
     glGenTextures(1, &d->tex_white); glBindTexture(GL_TEXTURE_2D, d->tex_white); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -455,8 +462,8 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < P_COUNT; i++) if (d->prog[i]) glDeleteProgram(d->prog[i]);
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white);
-    GLuint samps[3] = {d->samp_lin, d->samp_nearest, d->samp_shadow}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
-    glDeleteSamplers(3, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
+    GLuint samps[4] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
+    glDeleteSamplers(4, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -466,13 +473,21 @@ void draw_gl_set_texture_rgba(DrawGL *d, int ti, int w, int h, int is_srgb, cons
     if (d->tex[ti] && d->tex_external[ti]) { d->tex[ti] = 0; d->tex_external[ti] = 0; }
     if (!d->tex[ti]) glGenTextures(1, &d->tex[ti]);
     glBindTexture(GL_TEXTURE_2D, d->tex[ti]); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    while (glGetError() != GL_NO_ERROR) {}
     glTexImage2D(GL_TEXTURE_2D, 0, is_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() != GL_NO_ERROR) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        while (glGetError() != GL_NO_ERROR) {}
+    }
     glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    int has_mip = (glGetError() == GL_NO_ERROR);
+    d->tex_has_mip[ti] = (uint8_t)has_mip;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, has_mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    if (!has_mip) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    if (d->caps.has_aniso && d->caps.max_aniso > 1.0f)
+    if (has_mip && d->caps.has_aniso && d->caps.max_aniso > 1.0f)
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, d->caps.max_aniso > 16.0f ? 16.0f : d->caps.max_aniso);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -521,9 +536,9 @@ static void bind_slot(const DrawGL *d, const SlotDraw *sd, int pt_light)
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, d->ubo_mats[sd->material]);
     for (int i = 0; i < 9; i++) {
         glActiveTexture((GLenum)(GL_TEXTURE0 + i));
-        int ti = sd->tex[i];
-        glBindTexture(GL_TEXTURE_2D, (ti >= 0 && ti < ROBIN_MAX_TEX && d->tex[ti]) ? d->tex[ti] : d->tex_white);
-        glBindSampler((GLuint)i, (i == 1 && pt_light) ? d->samp_nearest : d->samp_lin);
+        int ti = sd->tex[i], ok = (ti >= 0 && ti < ROBIN_MAX_TEX && d->tex[ti]);
+        glBindTexture(GL_TEXTURE_2D, ok ? d->tex[ti] : d->tex_white);
+        glBindSampler((GLuint)i, (i == 1 && pt_light) ? d->samp_nearest : (ok && !d->tex_has_mip[ti] ? d->samp_lin_nomip : d->samp_lin));
     }
 }
 

@@ -86,26 +86,71 @@
     return off === out.byteLength ? out : out.subarray(0, off);
   }
 
-  async function decodeWebP(blob) {
-    let bmp, manualFlip = false;
-    try {
-      bmp = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    } catch { bmp = await createImageBitmap(blob); manualFlip = true; }
-    const { width: w, height: h } = bmp;
-    if (!decodeCanvas) {
-      decodeCanvas = typeof OffscreenCanvas !== 'undefined'
-        ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-      decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
-    } else if (decodeCanvas.width !== w || decodeCanvas.height !== h) {
+  function getDecodeCtx(w, h) {
+    if (!decodeCanvas) decodeCanvas = document.createElement('canvas');
+    if (decodeCanvas.width !== w || decodeCanvas.height !== h) {
       decodeCanvas.width = w; decodeCanvas.height = h;
     }
-    decodeCtx.clearRect(0, 0, w, h);
-    if (manualFlip) { decodeCtx.save(); decodeCtx.translate(0, h); decodeCtx.scale(1, -1); }
-    decodeCtx.drawImage(bmp, 0, 0, w, h);
-    if (manualFlip) decodeCtx.restore();
-    const data = decodeCtx.getImageData(0, 0, w, h).data;
-    bmp.close?.();
-    return { w, h, data };
+    if (!decodeCtx) decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true }) || decodeCanvas.getContext('2d');
+    return decodeCtx;
+  }
+
+  function isAllZero(data) {
+    const n = data.length;
+    if (n < 4) return true;
+    const step = Math.max(4, ((n >> 2) >> 5) << 2);
+    for (let i = 0; i < n; i += step) if (data[i] | data[i + 1] | data[i + 2] | data[i + 3]) return false;
+    return true;
+  }
+
+  function decodeViaImg(blob, maxDim) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob), img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (maxDim && Math.max(w, h) > maxDim) {
+          const s = maxDim / Math.max(w, h);
+          w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+        }
+        const ctx = getDecodeCtx(w, h);
+        ctx.clearRect(0, 0, w, h);
+        ctx.save(); ctx.translate(0, h); ctx.scale(1, -1);
+        ctx.drawImage(img, 0, 0, w, h);
+        ctx.restore();
+        resolve({ w, h, data: ctx.getImageData(0, 0, w, h).data });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image decode failed')); };
+      img.src = url;
+    });
+  }
+
+  async function decodeWebP(blob, maxDim) {
+    if (typeof createImageBitmap === 'function') {
+      let bmp = null, manualFlip = false;
+      try {
+        try {
+          bmp = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        } catch {
+          bmp = await createImageBitmap(blob); manualFlip = true;
+        }
+        let w = bmp.width, h = bmp.height;
+        if (maxDim && Math.max(w, h) > maxDim) {
+          const s = maxDim / Math.max(w, h);
+          w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+        }
+        const ctx = getDecodeCtx(w, h);
+        ctx.clearRect(0, 0, w, h);
+        if (manualFlip) { ctx.save(); ctx.translate(0, h); ctx.scale(1, -1); }
+        ctx.drawImage(bmp, 0, 0, w, h);
+        if (manualFlip) ctx.restore();
+        const data = ctx.getImageData(0, 0, w, h).data;
+        bmp.close?.(); bmp = null;
+        if (!isAllZero(data)) return { w, h, data };
+      } catch { bmp?.close?.(); }
+    }
+    return decodeViaImg(blob, maxDim);
   }
 
   function syncCanvasSize() {
@@ -317,22 +362,33 @@
       for (let i = 0; i < nTex; i++) {
         const key = api.texFile(i), srgb = api.texIsSrgb(i);
         setProgress(0.86 + (0.13 * (i + 1)) / Math.max(1, nTex), `Uploading textures (${i + 1}/${nTex})...`, key);
-        let blob = texBlobs.get(key);
-        if (!blob) {
-          const r = await fetch(`assets/${key.replace(/\.rtex$/i, '.webp')}`);
-          if (!r.ok) continue;
-          blob = await r.blob();
-        }
-        const { w, h, data } = await decodeWebP(blob);
-        if (data.byteLength > scratchCap) {
-          if (scratchPtr) Module._free(scratchPtr);
-          scratchPtr = Module._malloc(data.byteLength); scratchCap = data.byteLength;
-        }
-        Module.HEAPU8.set(data, scratchPtr);
-        api.uploadTex(i, w, h, srgb, scratchPtr);
+        try {
+          let blob = texBlobs.get(key);
+          if (!blob) {
+            const r = await fetch(`assets/${key.replace(/\.rtex$/i, '.webp')}`);
+            if (!r.ok) continue;
+            blob = await r.blob();
+          }
+          let { w, h, data } = await decodeWebP(blob, 0);
+          if (data.byteLength > scratchCap) {
+            if (scratchPtr) { Module._free(scratchPtr); scratchPtr = 0; scratchCap = 0; }
+            scratchPtr = Module._malloc(data.byteLength);
+            if (!scratchPtr && Math.max(w, h) > 1024) {
+              ({ w, h, data } = await decodeWebP(blob, 1024));
+              scratchPtr = Module._malloc(data.byteLength);
+            }
+            if (!scratchPtr) { console.error('WASM OOM uploading texture:', key); continue; }
+            scratchCap = data.byteLength;
+          }
+          Module.HEAPU8.set(data, scratchPtr);
+          api.uploadTex(i, w, h, srgb, scratchPtr);
+        } catch (err) { console.error(`Texture upload error (${key}):`, err); }
       }
-    } catch (err) { console.error('Texture upload error:', err); }
-    finally { if (scratchPtr) Module._free(scratchPtr); texBlobs.clear(); }
+    } finally {
+      if (scratchPtr) Module._free(scratchPtr);
+      if (decodeCanvas) { decodeCanvas.width = decodeCanvas.height = 0; decodeCanvas = decodeCtx = null; }
+      texBlobs.clear();
+    }
 
     ready = true;
     syncCanvasSize();
