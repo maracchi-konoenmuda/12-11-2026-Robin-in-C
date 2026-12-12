@@ -11,8 +11,9 @@
 [![Native Builds](https://github.com/maracchi-konoenmuda/12-11-2026-Robin-in-C/actions/workflows/release-native.yml/badge.svg)](https://github.com/maracchi-konoenmuda/12-11-2026-Robin-in-C/actions/workflows/release-native.yml)
 [![Language](https://img.shields.io/badge/C11-Pure%20Zero--Engine-0ea5e9?style=flat-square)](core/)
 [![Platforms](https://img.shields.io/badge/平台-Web%20|%20Win%20|%20macOS%20|%20Linux%20|%20iOS%20|%20Android%20|%20HarmonyOS-10b981?style=flat-square)](#-硬件与平台支持)
+[![License](https://img.shields.io/badge/License-Apache--2.0-f59e0b?style=flat-square)](LICENSE)
 
-[在线体验](https://maracchi-konoenmuda.github.io/12-11-2026-Robin-in-C/) · [最新动态](#-最新动态) · [核心特性](#-核心特性) · [硬件与平台支持](#-硬件与平台支持) · [快速开始](#-快速开始) · [快捷键](#-交互与快捷键) · [项目架构](#-项目架构)
+[在线体验](https://maracchi-konoenmuda.github.io/12-11-2026-Robin-in-C/) · [最新动态](#-最新动态) · [核心特性](#-核心特性) · [硬件与平台支持](#-硬件与平台支持) · [快速开始](#-快速开始) · [快捷键](#-交互与快捷键) · [项目架构](#-项目架构) · [开源协议](#-开源协议与版权声明)
 
 </div>
 
@@ -143,3 +144,10 @@ python -m http.server 8080 --directory web
 ├── tools/convert_assets.py     # .rtex → WebP 无损/高质转换与校验脚本
 └── .github/workflows/          # GitHub Pages 自动部署与多平台原生编译 CI
 ```
+
+---
+
+## 开源协议与版权声明
+
+- **源代码**：本项目所有原创源代码（`core/`、`renderer/`、`native/`、`tools/` 及 `web/` 前端代码）基于 [**Apache License 2.0**](LICENSE) 开源。
+- **角色美术资源**：`web/assets/` 中的模型、骨骼、动画与贴图资源（知更鸟 / Robin，出自《崩坏：星穹铁道》）版权归 **米哈游 / HoYoverse / COGNOSPHERE** 所有，**不适用** Apache-2.0 协议，仅用于非商业性质的同人交流、学习与实时渲染技术研究，详见 [NOTICE](NOTICE)。

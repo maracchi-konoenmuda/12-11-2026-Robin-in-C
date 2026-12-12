@@ -11,8 +11,9 @@
 [![Native Builds](https://github.com/maracchi-konoenmuda/12-11-2026-Robin-in-C/actions/workflows/release-native.yml/badge.svg)](https://github.com/maracchi-konoenmuda/12-11-2026-Robin-in-C/actions/workflows/release-native.yml)
 [![Language](https://img.shields.io/badge/C11-Pure%20Zero--Engine-0ea5e9?style=flat-square)](core/)
 [![Platforms](https://img.shields.io/badge/Platforms-Web%20|%20Win%20|%20macOS%20|%20Linux%20|%20iOS%20|%20Android%20|%20HarmonyOS-10b981?style=flat-square)](#-hardware--platform-support)
+[![License](https://img.shields.io/badge/License-Apache--2.0-f59e0b?style=flat-square)](LICENSE)
 
-[Live Demo](https://maracchi-konoenmuda.github.io/12-11-2026-Robin-in-C/) · [News](#-news) · [Key Features](#-key-features) · [Hardware & Platforms](#-hardware--platform-support) · [Quick Start](#-quick-start) · [Controls](#-controls) · [Architecture](#-architecture)
+[Live Demo](https://maracchi-konoenmuda.github.io/12-11-2026-Robin-in-C/) · [News](#-news) · [Key Features](#-key-features) · [Hardware & Platforms](#-hardware--platform-support) · [Quick Start](#-quick-start) · [Controls](#-controls) · [Architecture](#-architecture) · [License](#-license--asset-notice)
 
 </div>
 
@@ -142,3 +143,10 @@ python -m http.server 8080 --directory web
 ├── tools/convert_assets.py     # .rtex → WebP lossless/high-quality converter
 └── .github/workflows/          # GitHub Pages deploy & multi-OS native release CI
 ```
+
+---
+
+## License & Asset Notice
+
+- **Source Code**: All original source code (`core/`, `renderer/`, `native/`, `tools/`, and web frontend code under `web/`) is licensed under the [**Apache License 2.0**](LICENSE).
+- **Character Assets**: The 3D model, rig, animation, and texture assets under `web/assets/` (Robin from *Honkai: Star Rail*) are the intellectual property of **COGNOSPHERE / HoYoverse / miHoYo**. They are **not** covered by Apache-2.0 and are included strictly for non-commercial fan, educational, and real-time rendering research purposes. See [NOTICE](NOTICE) for details.
