@@ -573,8 +573,6 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS); glFrontFace(GL_CCW); glDisable(GL_BLEND);
     glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, d->shadow_tex); glBindSampler(9, d->samp_shadow);
 
-    if (v->floor) { glDisable(GL_CULL_FACE); glUseProgram(d->prog[P_FLOOR]); glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 36); }
-
     glBindVertexArray(d->vao[0]);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
@@ -597,7 +595,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         }
     }
 
-    glBindVertexArray(d->vao[0]); glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    if (v->floor) { glDisable(GL_CULL_FACE); glUseProgram(d->prog[P_FLOOR]); glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 6); }
+    glBindVertexArray(d->vao[0]);
     glUseProgram(d->prog[P_EYE]);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];

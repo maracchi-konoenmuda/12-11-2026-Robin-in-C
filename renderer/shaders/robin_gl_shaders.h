@@ -60,14 +60,14 @@ static const char *const ROBIN_GL_VS_SHADOW =
     "}\n";
 
 static const char *const ROBIN_GL_VS_FLOOR =
-    "const int FLOOR_IDX[36] = int[36](\n"
-    "    0,1,2,0,2,3, 4,7,6,4,6,5, 0,4,5,0,5,1, 1,5,6,1,6,2, 2,6,7,2,7,3, 3,7,4,3,4,0);\n"
+    "out vec2 v_fxy;\n"
+    "const vec2 FLOOR_XY[6] = vec2[6](\n"
+    "    vec2(-3.0,-3.0), vec2(3.0,-3.0), vec2(3.0,3.0),\n"
+    "    vec2(-3.0,-3.0), vec2(3.0,3.0), vec2(-3.0,3.0));\n"
     "void main() {\n"
-    "    int k = FLOOR_IDX[gl_VertexID % 36];\n"
-    "    float x = (k == 1 || k == 2 || k == 5 || k == 6) ? 3.0 : -3.0;\n"
-    "    float y = (k == 2 || k == 3 || k == 6 || k == 7) ? 3.0 : -3.0;\n"
-    "    float z = k < 4 ? g_floor.w : g_floor.w - 0.02;\n"
-    "    gl_Position = g_proj * (g_view * vec4(x, y, z, 1.0));\n"
+    "    vec2 xy = FLOOR_XY[gl_VertexID % 6];\n"
+    "    v_fxy = xy;\n"
+    "    gl_Position = g_proj * (g_view * vec4(xy, g_floor.w, 1.0));\n"
     "}\n";
 
 static const char *const ROBIN_GL_VS_FULL =
@@ -330,8 +330,15 @@ static const char *const ROBIN_GL_FS_OUTLINE =
 static const char *const ROBIN_GL_FS_SHADOW = "void main() {}\n";
 
 static const char *const ROBIN_GL_FS_FLOOR =
+    "in vec2 v_fxy;\n"
     "layout(location=0) out vec4 frag_color;\n"
-    "void main() { frag_color = vec4(g_floor.rgb, 1.0); }\n";
+    "void main() {\n"
+    "    float edge = 1.0 - smoothstep(1.2, 2.8, length(v_fxy));\n"
+    "    float a = 0.22 * edge;\n"
+    "    if (a <= 0.001) discard;\n"
+    "    vec3 col = g_floor.rgb * vec3(0.84, 0.86, 0.90);\n"
+    "    frag_color = vec4(col * a, a);\n"
+    "}\n";
 
 static const char *const ROBIN_GL_FS_RESOLVE =
     "uniform sampler2D t_color; uniform vec4 u_resolve;\n"
