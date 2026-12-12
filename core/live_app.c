@@ -104,9 +104,11 @@ static void cam_put(LiveCam *c, const float x[5]) {
     c->o.pan[0] = x[3]; c->o.pan[1] = x[4];
 }
 
-static void cam_update_waist(LiveCam *c, double th) {
+static void cam_update_waist(LiveCam *c, double th, double aspect) {
     double df = c->o.dist_full, dc = c->o.dist_face, hb = c->top - c->sole;
-    double zlo = c->sole + 0.50 * hb, zhi = c->top + 0.05 * hb, dw = (zhi - zlo) / (2.0 * th);
+    double zlo = c->sole + 0.50 * hb, zhi = c->top + 0.05 * hb;
+    double asp = aspect > 0.0 ? aspect : 1.0;
+    double dw = fmax((zhi - zlo) / (2.0 * th), c->fit_w / (0.9 * th * asp));
     c->zw = (dw > 0.0 && df > dc) ? r_clampf((float)(log(dw / df) / log(dc / df)), 0.0f, 1.0f) : 0.0f;
     double dist = (df > 0.0 && dc > 0.0) ? df * pow(dc / df, c->zw) : df;
     double k = (df > dc) ? (df - dist) / (df - dc) : 0.0;
@@ -186,7 +188,7 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
     double th = tv.tan_half_y > 0.0f ? tv.tan_half_y : 0.2, ky = 1.0 / (0.9 * th), kx = ky / asp;
     double d_rem = (double)a->cam.o.dist_full - fmax(mz * ky, mx * kx);
     a->cam.fit_d = d_rem > 0.0 ? (float)d_rem : 0.0f;
-    cam_update_waist(&a->cam, th);
+    cam_update_waist(&a->cam, th, asp);
 
     a->cam.head = body_find_bone(pk, "Bip001 Head");
     if (a->cam.head >= 0) { float m[16]; body_bone_world(pk, &fit, a->cam.head, m); memcpy(a->cam.head0, m + 12, 12); }
@@ -248,8 +250,8 @@ void live_app_resize(LiveApp *a, double aspect) {
     DrawView v; draw_view_orbit(a->pk, &t, asp, &v);
     double th = v.tan_half_y > 0.0f ? v.tan_half_y : 0.2, ky = 1.0 / (0.9 * th), kx = ky / asp;
     a->cam.o.dist_full = (float)(a->cam.fit_d + fmax(a->cam.fit_h * ky, a->cam.fit_w * kx));
-    a->cam.o.dist_face = (float)(0.16 / th);
-    cam_update_waist(&a->cam, th);
+    a->cam.o.dist_face = (float)(0.16 / (th * fmin(1.0, asp)));
+    cam_update_waist(&a->cam, th, asp);
     a->dirty = 1;
 }
 
@@ -375,12 +377,12 @@ void live_app_status_text(const LiveApp *a, char *buf, size_t cap) {
     MotionStatus st; motion_status(a->m, &st);
     const char *fn = a->face_cur < a->n_face ? body_str(a->pk, a->pk->clips[a->face[a->face_cur]].name) + 21 : "off";
     snprintf(buf, cap,
-             "Robin live%s | skirt hand %s, forearm %s | eye squash %s, glance %s | %s %s | next: %s | look %s | blinks %s | face %s%s",
+             "Robin live%s | skirt hand %s, forearm %s | eye squash %s, glance %s | %s %s | next: %s | look %s | blinks %s | follow %s | face %s%s",
              a->paused ? " - PAUSED" : "", a->sk_hand ? "on" : "off", a->sk_fore ? "on" : "off",
              a->sq_on ? "on" : "off", a->gl_on ? "on" : "off",
              st.set[0] ? st.set : "idle", (st.phase >= 0 && st.phase < 5) ? PH[st.phase] : "?",
              live_app_selected_gesture(a), a->look_cam ? "on" : "off", a->blinks ? "auto" : "off",
-             fn, a->mouth_on ? " | mouth test" : "");
+             a->cam.follow ? "on" : "off", fn, a->mouth_on ? " | mouth test" : "");
 }
 
 int live_app_gesture_count(const LiveApp *a) { return (a && a->m) ? motion_set_count(a->m) : 0; }

@@ -721,10 +721,8 @@ void motion_destroy(Motion *m)
 {
     if (!m) return;
     ml_free(m);
-    if (m->ik_ready) {
-        msp_in_free(&m->in[0]); msp_in_free(&m->in[1]);
-        msp_free(&m->sp); mik_free(&m->ik); mrig_free(&m->rig);
-    }
+    msp_in_free(&m->in[0]); msp_in_free(&m->in[1]);
+    msp_free(&m->sp); mik_free(&m->ik); mrig_free(&m->rig);
     void *ps[] = {m->in_scope, m->dyn, m->tab_off, m->own, m->toe, m->plant, m->kdep, m->resume,
                   m->e2i_bn, m->xbn, m->xph, m->low, m->is_spring, m->fs, m->chan, m->tmp, m->tmp2,
                   m->tmp3, m->tmp4, m->outbuf, m->basis, m->pose, m->pbuf, m->pbasis, m->ppose,

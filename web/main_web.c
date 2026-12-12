@@ -11,7 +11,7 @@
 #include "draw_gl.h"
 
 static struct {
-    int ready, loop_on, w, h;
+    int ready, loop_on, ctx_lost, w, h;
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE ctx;
     BodyPack pk;
     LiveApp app;
@@ -38,7 +38,7 @@ static void refresh_gpu_info(void)
 
 static void main_loop(void)
 {
-    if (!g.ready || !g.gl) return;
+    if (!g.ready || !g.gl || g.ctx_lost) return;
     double now = emscripten_get_now();
     double dt = g.last_ms > 0.0 ? (now - g.last_ms) * 0.001 : (1.0 / 60.0);
     g.last_ms = now;
@@ -129,6 +129,35 @@ EMSCRIPTEN_KEEPALIVE int robin_web_tex_is_srgb(int i) {
     return (g.ready && i >= 0 && (uint32_t)i < g.pk.n_textures)
         ? ((g.pk.textures[i].flags & BODY_TEX_SRGB) ? 1 : 0) : 0;
 }
+EM_JS(int, js_upload_bound_tex_img, (int srgb), {
+    var img = window.__robinUploadImg;
+    var ctx = (typeof GL !== 'undefined' && GL.currentContext) ? GL.currentContext.GLctx : null;
+    if (!img || !ctx) return -1;
+    ctx.pixelStorei(ctx.UNPACK_ALIGNMENT, 1);
+    ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 1);
+    ctx.pixelStorei(ctx.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    ctx.pixelStorei(ctx.UNPACK_COLORSPACE_CONVERSION_WEBGL, ctx.NONE);
+    while (ctx.getError() !== ctx.NO_ERROR) {}
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, srgb ? ctx.SRGB8_ALPHA8 : ctx.RGBA8, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
+    if (ctx.getError() !== ctx.NO_ERROR) {
+        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA8, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
+        while (ctx.getError() !== ctx.NO_ERROR) {}
+    }
+    ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
+    return 0;
+});
+
+EMSCRIPTEN_KEEPALIVE int robin_web_upload_tex_img(int i, int srgb) {
+    if (!g.ready || !g.gl || g.ctx_lost) return -1;
+    draw_gl_bind_tex_for_upload(g.gl, i);
+    int rc = js_upload_bound_tex_img(srgb);
+    if (rc == 0) {
+        draw_gl_finish_tex_upload(g.gl, i);
+        g.app.dirty = 1;
+    }
+    return rc;
+}
+EMSCRIPTEN_KEEPALIVE void robin_web_set_context_lost(int lost) { g.ctx_lost = lost ? 1 : 0; }
 EMSCRIPTEN_KEEPALIVE void robin_web_upload_tex(int i, int w, int h, int srgb, const uint8_t *rgba) {
     if (!g.ready || !g.gl || !rgba || w <= 0 || h <= 0) return;
     draw_gl_set_texture_rgba(g.gl, i, w, h, srgb, rgba);

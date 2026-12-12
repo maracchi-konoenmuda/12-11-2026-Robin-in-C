@@ -52,9 +52,10 @@ static inline int robin_has_any(const char *s, const char *const *k)
 static inline void robin_gpu_classify(RobinGpuCaps *c)
 {
     static const char *const SW[]   = { "swiftshader", "llvmpipe", "software", "basic render", "softpipe", NULL };
-    static const char *const MOBR[] = { "adreno", "mali", "immortalis", "maleoon", "powervr", "apple a", "xclipse", NULL };
+    static const char *const MOBR[] = { "adreno", "mali", "immortalis", "maleoon", "powervr", "apple a", "apple gpu", "xclipse", NULL };
     static const char *const MOBV[] = { "huawei", "qualcomm", "arm", NULL };
-    static const char *const IGPU[] = { "intel", "uhd", "iris", "vega", "radeon(tm) graphics", "apple m", NULL };
+    static const char *const IGPU[] = { "intel", "uhd", "iris", "vega", "radeon(tm) graphics", "radeon graphics",
+                                        "780m", "680m", "890m", "760m", "660m", "880m", "apple m", NULL };
     c->is_software   = robin_has_any(c->renderer, SW);
     c->is_mobile     = robin_has_any(c->renderer, MOBR) || robin_has_any(c->vendor, MOBV);
     c->is_integrated = robin_has_any(c->renderer, IGPU) || robin_stristr(c->vendor, "intel");
@@ -62,14 +63,18 @@ static inline void robin_gpu_classify(RobinGpuCaps *c)
 
 static inline RobinGpuTier robin_gpu_auto_tier(const RobinGpuCaps *c)
 {
-    static const char *const FAST[] = { "apple m", "iris", "780m", "680m", "890m", NULL };
+    static const char *const FAST[] = { "apple m", "iris", "arc", "780m", "680m", "890m", "760m", "880m", NULL };
+    static const char *const DGPU[] = { "nvidia", "geforce", "rtx", "gtx", "quadro", "radeon rx", "radeon pro",
+                                        "firepro", "arc(tm) a", "arc(tm) b", "arc a", "arc b", NULL };
     int hdr = c->has_r11f_rt || c->has_rgba16f_rt;
     if (c->is_software) return ROBIN_GPU_LOW;
     if (c->is_mobile)   return (hdr && c->max_samples >= 4 && c->max_tex_size >= 4096) ? ROBIN_GPU_MEDIUM : ROBIN_GPU_LOW;
+    if (robin_has_any(c->renderer, DGPU))
+        return (hdr && c->max_samples >= 4 && c->max_tex_size >= 4096) ? ROBIN_GPU_ULTRA : ROBIN_GPU_HIGH;
     if (c->is_integrated)
-        return robin_stristr(c->renderer, "arc") ? ROBIN_GPU_ULTRA
-             : (robin_has_any(c->renderer, FAST) ? ROBIN_GPU_HIGH : ROBIN_GPU_MEDIUM);
-    return (hdr && c->max_samples >= 4 && c->max_tex_size >= 4096) ? ROBIN_GPU_ULTRA : ROBIN_GPU_HIGH;
+        return robin_has_any(c->renderer, FAST) ? ROBIN_GPU_HIGH : ROBIN_GPU_MEDIUM;
+    /* Masked/unknown renderer (e.g. WebKit WebGL, Mozilla): default safely to Medium */
+    return ROBIN_GPU_MEDIUM;
 }
 
 static inline RobinGpuProfile robin_gpu_build_profile(const RobinGpuCaps *c, RobinGpuTier req)

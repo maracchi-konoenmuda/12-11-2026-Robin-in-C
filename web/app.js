@@ -19,15 +19,15 @@
     ['Look Cam','L','L','btn-look',1], ['Auto Blink','A','A','btn-auto-blink',1],
     ['Blink Now','B','B'], ['Face Pose','F','F','btn-face'],
     ['Mouth Test','M','M','btn-mouth'], ['Pause','SPACE','Spc','btn-pause'],
-    ['Skirt Hand','H','H','btn-sk-hand',1], ['Skirt Arm','J','J','btn-sk-fore'],
-    ['Eye Squash','K','K','btn-eye-sq',1], ['Eye Glance','O','O','btn-eye-gl',1],
+    ['Skirt Hand','H','H','btn-sk-hand'], ['Skirt Arm','J','J','btn-sk-fore'],
+    ['Eye Squash','K','K','btn-eye-sq'], ['Eye Glance','O','O','btn-eye-gl'],
   ];
 
   const $ = (id) => document.getElementById(id);
   const canvas = $('canvas'), gestureSelect = $('gesture-select');
   const tierSelect = $('tier-select'), drawer = $('drawer'), drawerToggle = $('drawer-toggle');
 
-  let Module = null, api = null, ready = false, decodeCanvas = null, decodeCtx = null;
+  let Module = null, api = null, ready = false;
 
   const setProgress = (f, stage, bytes) => {
     const pct = Math.max(0, Math.min(100, Math.round(f * 100)));
@@ -82,75 +82,20 @@
     }
     const out = new Uint8Array(Math.max(len, got));
     let off = 0;
-    for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+    for (let i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], off); off += chunks[i].byteLength; chunks[i] = null;
+    }
     return off === out.byteLength ? out : out.subarray(0, off);
   }
 
-  function getDecodeCtx(w, h) {
-    if (!decodeCanvas) decodeCanvas = document.createElement('canvas');
-    if (decodeCanvas.width !== w || decodeCanvas.height !== h) {
-      decodeCanvas.width = w; decodeCanvas.height = h;
-    }
-    if (!decodeCtx) decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true }) || decodeCanvas.getContext('2d');
-    return decodeCtx;
-  }
-
-  function isAllZero(data) {
-    const n = data.length;
-    if (n < 4) return true;
-    const step = Math.max(4, ((n >> 2) >> 5) << 2);
-    for (let i = 0; i < n; i += step) if (data[i] | data[i + 1] | data[i + 2] | data[i + 3]) return false;
-    return true;
-  }
-
-  function decodeViaImg(blob, maxDim) {
+  function loadImgFromBlob(blob) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(blob), img = new Image();
       img.decoding = 'async';
-      img.onload = () => {
-        URL.revokeObjectURL(url);
-        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
-        if (maxDim && Math.max(w, h) > maxDim) {
-          const s = maxDim / Math.max(w, h);
-          w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
-        }
-        const ctx = getDecodeCtx(w, h);
-        ctx.clearRect(0, 0, w, h);
-        ctx.save(); ctx.translate(0, h); ctx.scale(1, -1);
-        ctx.drawImage(img, 0, 0, w, h);
-        ctx.restore();
-        resolve({ w, h, data: ctx.getImageData(0, 0, w, h).data });
-      };
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image decode failed')); };
       img.src = url;
     });
-  }
-
-  async function decodeWebP(blob, maxDim) {
-    if (typeof createImageBitmap === 'function') {
-      let bmp = null, manualFlip = false;
-      try {
-        try {
-          bmp = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-        } catch {
-          bmp = await createImageBitmap(blob); manualFlip = true;
-        }
-        let w = bmp.width, h = bmp.height;
-        if (maxDim && Math.max(w, h) > maxDim) {
-          const s = maxDim / Math.max(w, h);
-          w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
-        }
-        const ctx = getDecodeCtx(w, h);
-        ctx.clearRect(0, 0, w, h);
-        if (manualFlip) { ctx.save(); ctx.translate(0, h); ctx.scale(1, -1); }
-        ctx.drawImage(bmp, 0, 0, w, h);
-        if (manualFlip) ctx.restore();
-        const data = ctx.getImageData(0, 0, w, h).data;
-        bmp.close?.(); bmp = null;
-        if (!isAllZero(data)) return { w, h, data };
-      } catch { bmp?.close?.(); }
-    }
-    return decodeViaImg(blob, maxDim);
   }
 
   function syncCanvasSize() {
@@ -180,10 +125,15 @@
     $('status-line').textContent = st;
     const low = st.toLowerCase();
     const sync = (id, cond) => $(id)?.classList.toggle('active', !!cond);
-    if (low.includes('look:')) sync('btn-look', !low.includes('look:off'));
-    if (low.includes('blink:')) sync('btn-auto-blink', !low.includes('blink:off'));
-    if (low.includes('mouth:')) sync('btn-mouth', low.includes('mouth:on'));
-    if (low.includes('follow:')) sync('btn-follow', low.includes('follow:on'));
+    sync('btn-look', low.includes('| look on'));
+    sync('btn-auto-blink', low.includes('| blinks auto'));
+    sync('btn-follow', low.includes('| follow on'));
+    sync('btn-mouth', low.includes('| mouth test'));
+    sync('btn-sk-hand', low.includes('skirt hand on'));
+    sync('btn-sk-fore', low.includes('forearm on'));
+    sync('btn-eye-sq', low.includes('eye squash on'));
+    sync('btn-eye-gl', low.includes('glance on'));
+    sync('btn-face', !low.includes('| face off'));
     sync('btn-pause', low.includes('paused'));
   }
 
@@ -242,20 +192,23 @@
       mx: (t[0].clientX + t[1].clientX) * 0.5, my: (t[0].clientY + t[1].clientY) * 0.5,
       dist: Math.hypot(t[1].clientX - t[0].clientX, t[1].clientY - t[0].clientY),
     });
-    const resetTouch = (t) => {
+    const resetTouch = (t, wasPinch) => {
       if (!t.length) tMode = 0;
-      else if (t.length === 1) { tMode = 1; px = t[0].clientX; py = t[0].clientY; }
-      else { tMode = 2; ({ mx: px, my: py, dist: pDist } = tMetrics(t)); }
+      else if (t.length === 1) {
+        if (wasPinch) { tMode = 3; return; }
+        tMode = 1; px = t[0].clientX; py = t[0].clientY;
+      } else { tMode = 2; ({ mx: px, my: py, dist: pDist } = tMetrics(t)); }
     };
-    canvas.addEventListener('touchstart', (e) => { if (ready) { e.preventDefault(); resetTouch(e.touches); } }, { passive: false });
+    canvas.addEventListener('touchstart', (e) => { if (ready) { e.preventDefault(); resetTouch(e.targetTouches, false); } }, { passive: false });
     canvas.addEventListener('touchmove', (e) => {
       if (!ready) return;
       e.preventDefault();
-      if (e.touches.length === 1 && tMode === 1) {
-        const { clientX: x, clientY: y } = e.touches[0];
+      const t = e.targetTouches;
+      if (t.length === 1 && tMode === 1) {
+        const { clientX: x, clientY: y } = t[0];
         api.orbit(x - px, y - py); px = x; py = y;
-      } else if (e.touches.length >= 2) {
-        const m = tMetrics(e.touches);
+      } else if (t.length >= 2) {
+        const m = tMetrics(t);
         if (tMode === 2) {
           const dx = m.mx - px, dy = m.my - py, dd = m.dist - pDist;
           if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) api.pan(dx, dy, Math.max(1, canvas.clientHeight));
@@ -264,8 +217,8 @@
         tMode = 2; px = m.mx; py = m.my; pDist = m.dist;
       }
     }, { passive: false });
-    canvas.addEventListener('touchend', (e) => resetTouch(e.touches), { passive: false });
-    canvas.addEventListener('touchcancel', (e) => resetTouch(e.touches), { passive: false });
+    canvas.addEventListener('touchend', (e) => resetTouch(e.targetTouches, tMode === 2 || tMode === 3), { passive: false });
+    canvas.addEventListener('touchcancel', (e) => resetTouch(e.targetTouches, false), { passive: false });
 
     /* Keyboard */
     const CODE = {
@@ -292,17 +245,25 @@
 
   async function boot() {
     buildControls();
-    if (!document.createElement('canvas').getContext('webgl2'))
+    const probe = document.createElement('canvas').getContext('webgl2');
+    if (!probe)
       return showError('WebGL2 is not available. Enable hardware acceleration or use a modern browser.');
+    probe.getExtension('WEBGL_lose_context')?.loseContext();
     if (typeof createRobinModule !== 'function')
       return showError('robin.js failed to load. Build WebAssembly with build_web.sh first.');
+    const ver = window.__ROBIN_VER__ ? `?v=${encodeURIComponent(window.__ROBIN_VER__)}` : '';
     setProgress(0.02, 'Loading WebAssembly runtime & manifest...', '');
 
     let manifest;
     try {
       [Module, manifest] = await Promise.all([
-        createRobinModule({ canvas, print: (t) => console.log('[Robin]', t), printErr: (t) => console.error('[Robin]', t) }),
-        fetch('assets/manifest.json').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }),
+        createRobinModule({
+          canvas,
+          locateFile: (p) => `${p}${ver}`,
+          print: (t) => console.log('[Robin]', t),
+          printErr: (t) => console.error('[Robin]', t),
+        }),
+        fetch(`assets/manifest.json${ver}`).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }),
       ]);
     } catch (err) { return showError(`Initialization failed: ${err.message}`); }
 
@@ -311,7 +272,8 @@
       init: cw('init','number',['number','number','number','number','number','number']),
       texCount: cw('tex_count','number'), texFile: cw('tex_file','string',['number']),
       texIsSrgb: cw('tex_is_srgb','number',['number']),
-      uploadTex: cw('upload_tex',null,['number','number','number','number','number']),
+      uploadTexImg: cw('upload_tex_img','number',['number','number']),
+      setContextLost: cw('set_context_lost',null,['number']),
       resize: cw('resize',null,['number','number']), setTier: cw('set_tier',null,['number']),
       getTier: cw('get_tier','number'), maxDpr: Module._robin_web_max_dpr ? cw('max_dpr','number') : null,
       gpuInfo: cw('gpu_info','string'), orbit: cw('orbit',null,['number','number']),
@@ -322,72 +284,61 @@
       playGesture: cw('play_gesture',null,['number']), status: cw('status','string'), fps: cw('fps','number'),
     };
 
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      api.setContextLost(1);
+      $('loading').classList.remove('hidden');
+      setProgress(1, 'Graphics context paused — restoring...', '');
+    });
+    canvas.addEventListener('webglcontextrestored', () => { location.reload(); });
+
     const packFile = manifest.pack?.file || 'robin.pack', sideFile = manifest.sidecar?.file || 'look.side';
-    const texEntries = Object.entries(manifest.textures || {});
+    const texMap = manifest.textures || {};
+    const texEntries = Object.entries(texMap);
     const totalBytes = (manifest.pack?.bytes || 0) + (manifest.sidecar?.bytes || 0) +
       texEntries.reduce((s, [, info]) => s + (info.webp_bytes || 0), 0) || 72 * 1048576;
     let loaded = 0, packBytes, sideBytes;
     const onBytes = (n) => {
       loaded += n;
       setProgress(0.05 + Math.min(1, loaded / totalBytes) * 0.78,
-        'Downloading character pack & textures...', `${fmtMB(loaded)} / ${fmtMB(totalBytes)}`);
+        'Downloading character pack...', `${fmtMB(loaded)} / ${fmtMB(totalBytes)}`);
     };
-    const texBlobs = new Map();
     try {
       [packBytes, sideBytes] = await Promise.all([
         fetchBin(`assets/${packFile}`, onBytes), fetchBin(`assets/${sideFile}`, onBytes),
-        Promise.all(texEntries.map(async ([k, info]) => {
-          texBlobs.set(k, new Blob([await fetchBin(`assets/${info.webp}`, onBytes)], { type: 'image/webp' }));
-        })),
       ]);
     } catch (err) { return showError(`Asset download failed: ${err.message}`); }
 
-    setProgress(0.85, 'Initializing WebGL2 renderer & skeleton...', '');
+    setProgress(0.84, 'Initializing WebGL2 renderer & skeleton...', '');
     const initSize = syncCanvasSize();
-    const packPtr = Module._malloc(packBytes.byteLength), sidePtr = Module._malloc(sideBytes.byteLength);
+    const packLen = packBytes.byteLength, sideLen = sideBytes.byteLength;
+    const packPtr = Module._malloc(packLen), sidePtr = Module._malloc(sideLen);
     if (!packPtr || !sidePtr) {
       if (packPtr) Module._free(packPtr); if (sidePtr) Module._free(sidePtr);
       return showError('Out of WebAssembly memory while loading character pack.');
     }
     Module.HEAPU8.set(packBytes, packPtr); Module.HEAPU8.set(sideBytes, sidePtr);
-    const rc = api.init(packPtr, packBytes.byteLength, sidePtr, sideBytes.byteLength, initSize.w, initSize.h);
-    Module._free(sidePtr);
-    if (rc !== 0) Module._free(packPtr); /* BodyPack owns packPtr on success (saves 67.7 MB RAM) */
     packBytes = sideBytes = null;
-    if (rc !== 0) return showError(`Renderer init failed (code ${rc}). Check console.`);
+    const rc = api.init(packPtr, packLen, sidePtr, sideLen, initSize.w, initSize.h);
+    Module._free(sidePtr);
+    if (rc !== 0) { Module._free(packPtr); return showError(`Renderer init failed (code ${rc}). Check console.`); }
 
+    /* Stream & upload textures directly to WebGL2 (zero 2D canvas premultiply, zero WASM scratch RAM) */
     const nTex = api.texCount();
-    let scratchPtr = 0, scratchCap = 0;
-    try {
-      for (let i = 0; i < nTex; i++) {
-        const key = api.texFile(i), srgb = api.texIsSrgb(i);
-        setProgress(0.86 + (0.13 * (i + 1)) / Math.max(1, nTex), `Uploading textures (${i + 1}/${nTex})...`, key);
-        try {
-          let blob = texBlobs.get(key);
-          if (!blob) {
-            const r = await fetch(`assets/${key.replace(/\.rtex$/i, '.webp')}`);
-            if (!r.ok) continue;
-            blob = await r.blob();
-          }
-          let { w, h, data } = await decodeWebP(blob, 0);
-          if (data.byteLength > scratchCap) {
-            if (scratchPtr) { Module._free(scratchPtr); scratchPtr = 0; scratchCap = 0; }
-            scratchPtr = Module._malloc(data.byteLength);
-            if (!scratchPtr && Math.max(w, h) > 1024) {
-              ({ w, h, data } = await decodeWebP(blob, 1024));
-              scratchPtr = Module._malloc(data.byteLength);
-            }
-            if (!scratchPtr) { console.error('WASM OOM uploading texture:', key); continue; }
-            scratchCap = data.byteLength;
-          }
-          Module.HEAPU8.set(data, scratchPtr);
-          api.uploadTex(i, w, h, srgb, scratchPtr);
-        } catch (err) { console.error(`Texture upload error (${key}):`, err); }
+    for (let i = 0; i < nTex; i++) {
+      const key = api.texFile(i), srgb = api.texIsSrgb(i);
+      const webpRel = texMap[key]?.webp || key.replace(/\.rtex$/i, '.webp');
+      setProgress(0.85 + (0.14 * (i + 1)) / Math.max(1, nTex), `Loading textures (${i + 1}/${nTex})...`, key);
+      try {
+        const bytes = await fetchBin(`assets/${webpRel}`, onBytes);
+        const img = await loadImgFromBlob(new Blob([bytes], { type: 'image/webp' }));
+        window.__robinUploadImg = img;
+        api.uploadTexImg(i, srgb);
+        window.__robinUploadImg = null;
+      } catch (err) {
+        window.__robinUploadImg = null;
+        console.error(`Texture upload error (${key}):`, err);
       }
-    } finally {
-      if (scratchPtr) Module._free(scratchPtr);
-      if (decodeCanvas) { decodeCanvas.width = decodeCanvas.height = 0; decodeCanvas = decodeCtx = null; }
-      texBlobs.clear();
     }
 
     ready = true;

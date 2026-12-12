@@ -12,8 +12,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static inline float r_clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
-static inline double r_clampd(double x, double lo, double hi) { return x < lo ? lo : (x > hi ? hi : x); }
+static inline float r_clampf(float x, float lo, float hi) { return !(x >= lo) ? lo : (x > hi ? hi : x); }
+static inline double r_clampd(double x, double lo, double hi) { return !(x >= lo) ? lo : (x > hi ? hi : x); }
 
 /* float3 helpers */
 static inline float v3f_dot(const float a[3], const float b[3]) {

@@ -522,7 +522,7 @@ void geom_fill_frame_cb(const GeomScene *sc, const BodyPack *pk, const BodyFrame
         float ca[3] = { 0.5f*(lo[0]+hi[0]), 0.5f*(lo[1]+hi[1]), 0.5f*(lo[2]+hi[2]) };
         m4f_pt(cw, fr->arm_world, ca);
     }
-    float aspect = height > 0 ? (float)width / (float)height : 1.0f;
+    float aspect = (width > 0 && height > 0) ? (float)width / (float)height : 1.0f;
     float th = v->tan_half_y > 0.0f ? v->tan_half_y : 0.2025f, n = v->clip_near > 0.0f ? v->clip_near : 0.1f;
     m_inv_affine(out->view, v->cam);
     out->proj[0] = 1.0f / (th * aspect); out->proj[5] = 1.0f / th; out->proj[11] = -1.0f;
@@ -596,7 +596,7 @@ int draw_orbit_fit(const BodyPack *pk, const BodyFrame *fr, double aspect, DrawO
     }
     float hw[16]; body_bone_world(pk, fr, hb, hw);
     for (int k = 0; k < 3; k++) { o->center[k] = (float)c[k]; o->face[k] = hw[4 + k]*0.06f + hw[12 + k]; }
-    o->dist_full = (float)dist; o->dist_face = (float)(ORBIT_FACE_HALF / th);
+    o->dist_full = (float)dist; o->dist_face = (float)(ORBIT_FACE_HALF / (th * fmin(1.0, aspect)));
     o->base_yaw = (float)base; o->sole_z = (float)lo[2];
     return 0;
 }

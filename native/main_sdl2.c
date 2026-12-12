@@ -60,7 +60,7 @@ static int map_sdl_key(SDL_Keycode sym)
 
 static void *sdl_get_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
 
-static SDL_GLContext create_ctx(SDL_Window *win, int gles)
+static void set_gl_attrs(int gles)
 {
     SDL_GL_ResetAttributes();
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
@@ -73,7 +73,6 @@ static SDL_GLContext create_ctx(SDL_Window *win, int gles)
 #ifdef __APPLE__
     if (!gles) SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
-    return SDL_GL_CreateContext(win);
 }
 
 int main(int argc, char **argv)
@@ -100,6 +99,9 @@ int main(int argc, char **argv)
         }
     }
 
+#ifdef SDL_HINT_WINDOWS_DPI_AWARENESS
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1;
     }
@@ -118,9 +120,9 @@ int main(int argc, char **argv)
 #else
     int want_gles = 0;
 #endif
+    set_gl_attrs(want_gles);
     SDL_Window *win = SDL_CreateWindow("Robin Live", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags);
-    SDL_GLContext ctx = win ? create_ctx(win, want_gles) : NULL;
-    if (win && !ctx && !want_gles) { fprintf(stderr, "GL 3.3 Core unavailable; trying GLES 3.0...\n"); ctx = create_ctx(win, 1); }
+    SDL_GLContext ctx = win ? SDL_GL_CreateContext(win) : NULL;
     if (!win || !ctx) {
         fprintf(stderr, "Window/GL init failed: %s\n", SDL_GetError());
         if (win) SDL_DestroyWindow(win);
@@ -168,11 +170,18 @@ int main(int argc, char **argv)
             switch (e.type) {
             case SDL_QUIT: app.closed = 1; break;
             case SDL_WINDOWEVENT:
-                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED) {
-                    SDL_GL_GetDrawableSize(win, &dw, &dh);
-                    dw = dw > 0 ? dw : 1; dh = dh > 0 ? dh : 1;
-                    aspect = (double)dw / (double)dh;
-                    draw_gl_resize(gl, dw, dh); live_app_resize(&app, aspect);
+                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED ||
+                    e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED) {
+                    int ndw = dw, ndh = dh;
+                    SDL_GL_GetDrawableSize(win, &ndw, &ndh);
+                    ndw = ndw > 0 ? ndw : 1; ndh = ndh > 0 ? ndh : 1;
+                    if (ndw != dw || ndh != dh) {
+                        dw = ndw; dh = ndh; aspect = (double)dw / (double)dh;
+                        draw_gl_resize(gl, dw, dh); live_app_resize(&app, aspect);
+                    }
+                    app.dirty = 1;
+                } else if (e.window.event == SDL_WINDOWEVENT_EXPOSED) {
+                    app.dirty = 1;
                 }
                 break;
             case SDL_KEYDOWN:

@@ -65,11 +65,43 @@ def convert_one(src: Path, dst: Path, *, quality: int, method: int, flip_y: bool
     }
 
 
+def export_to_rtex(web_assets_dir: Path, out_pack_dir: Path) -> int:
+    manifest_path = web_assets_dir / "manifest.json"
+    if not manifest_path.is_file():
+        print(f"Error: missing {manifest_path}", file=sys.stderr)
+        return 1
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    flip_y = bool(manifest.get("flipped_from_rtex", True))
+    out_pack_dir.mkdir(parents=True, exist_ok=True)
+    for fn in ("robin.pack", "look.side"):
+        src = web_assets_dir / fn
+        if not src.is_file():
+            print(f"Error: missing {src}", file=sys.stderr)
+            return 1
+        shutil.copy2(src, out_pack_dir / fn)
+    tex_out = out_pack_dir / "textures"
+    tex_out.mkdir(parents=True, exist_ok=True)
+    for info in (manifest.get("textures") or {}).values():
+        src = web_assets_dir / info["webp"]
+        dst = out_pack_dir / info["rtex"]
+        flags = int(info.get("flags", BODY_TEX_SRGB if info.get("srgb") else 0))
+        with Image.open(src) as im:
+            rgba = im.convert("RGBA")
+            if flip_y:
+                rgba = rgba.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            w, h = rgba.size
+            hdr = b"RTEX" + struct.pack("<5I", 1, w, h, 4, flags) + b"\x00" * 8
+            dst.write_bytes(hdr + rgba.tobytes())
+    print(f"Exported {len(manifest.get('textures') or {})} .rtex textures + pack to {out_pack_dir}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[2]
-    ap = argparse.ArgumentParser(description="Convert .rtex textures to WebP and stage web assets.")
+    ap = argparse.ArgumentParser(description="Convert .rtex textures to WebP (or back with --to-rtex).")
     ap.add_argument("input_dir", nargs="?", type=Path, default=root / "robin_live" / "pack")
     ap.add_argument("output_dir", nargs="?", type=Path, default=root / "robin_universal" / "web" / "assets")
+    ap.add_argument("--to-rtex", action="store_true", help="Export web/assets WebP back to native pack/*.rtex")
     ap.add_argument("--quality", type=int, default=92, help="Lossy WebP quality (default: 92)")
     ap.add_argument("--method", type=int, default=6, choices=range(7), help="WebP effort 0-6 (default: 6)")
     ap.add_argument("--no-flip-y", action="store_true", help="Keep bottom-row-first .rtex orientation")
@@ -78,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     in_dir, out_dir = args.input_dir.resolve(), args.output_dir.resolve()
+    if args.to_rtex:
+        return export_to_rtex(in_dir, out_dir)
     rtex_files = sorted((in_dir / "textures").glob("*.rtex"))
     if not rtex_files:
         print(f"Error: no .rtex files in {in_dir / 'textures'}", file=sys.stderr)

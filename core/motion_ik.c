@@ -555,7 +555,7 @@ static int nearest_grid(MIk *ik, const double *q, int seed)
                 int edge = abs(i - c[0]) == r || abs(j - c[1]) == r;
                 uint64_t m = g->col[i * g->dim[1] + j] & (edge ? edge_m : face_m);
                 while (m) {
-                    int k = __builtin_ctzll(m); m &= m - 1;
+                    int k = ctz64(m); m &= m - 1;
                     int cell = (i * g->dim[1] + j) * g->dim[2] + k;
                     if (bi >= 0 && ((dd[0][i] + dd[1][j] + dd[2][k]) - qq) - 1e-9 > bf) continue;
                     for (int t = g->start[cell]; t < g->start[cell + 1]; t++) {

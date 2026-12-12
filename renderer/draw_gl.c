@@ -160,7 +160,15 @@ static int has_gl_ext(const char *ext)
 static void probe_gpu_caps(RobinGpuCaps *c)
 {
     memset(c, 0, sizeof *c);
-    const char *v = (const char *)glGetString(GL_VENDOR), *r = (const char *)glGetString(GL_RENDERER);
+    const char *v = NULL, *r = NULL;
+#ifdef __EMSCRIPTEN__
+    while (glGetError() != GL_NO_ERROR) {}
+    v = (const char *)glGetString(0x9245); /* GL_UNMASKED_VENDOR_WEBGL */
+    r = (const char *)glGetString(0x9246); /* GL_UNMASKED_RENDERER_WEBGL */
+    while (glGetError() != GL_NO_ERROR) {}
+#endif
+    if (!v || !v[0]) v = (const char *)glGetString(GL_VENDOR);
+    if (!r || !r[0]) r = (const char *)glGetString(GL_RENDERER);
     if (v) snprintf(c->vendor, sizeof c->vendor, "%s", v);
     if (r) snprintf(c->renderer, sizeof c->renderer, "%s", r);
     GLint ms = 0, mt = 2048; glGetIntegerv(GL_MAX_SAMPLES, &ms); glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mt);
@@ -345,7 +353,8 @@ static GLuint attach_depth_rb(int w, int h, int samples)
     if (samples >= 2) glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
     else              glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError() != GL_NO_ERROR) {
+        while (glGetError() != GL_NO_ERROR) {}
         if (samples >= 2) glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT16, w, h);
         else              glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
     }
@@ -359,9 +368,11 @@ static int build_shadow_fbo(DrawGL *d, int ssz)
     glBindTexture(GL_TEXTURE_2D, d->shadow_tex); set_tex_nearest(1);
     glBindFramebuffer(GL_FRAMEBUFFER, d->shadow_fbo);
     GLenum none = GL_NONE; glDrawBuffers(1, &none); glReadBuffer(GL_NONE);
+    while (glGetError() != GL_NO_ERROR) {}
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, ssz, ssz, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, d->shadow_tex, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError() != GL_NO_ERROR) {
+        while (glGetError() != GL_NO_ERROR) {}
         glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, ssz, ssz, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, NULL);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, d->shadow_tex, 0);
     }
@@ -403,11 +414,16 @@ static int create_color_fbos_adaptive(DrawGL *d)
     if (d->h < 1) d->h = 1;
     int s = d->profile.msaa_samples;
     if (d->profile.use_hdr_f16) {
-        int allow_r11f = d->caps.has_r11f_rt && !(d->caps.is_mobile && s >= 2);
-        if (allow_r11f             && build_color_fbos(d, d->w, d->h, 2, s) == 0) return 0;
-        destroy_color_fbos(d);
-        if (d->caps.has_rgba16f_rt && build_color_fbos(d, d->w, d->h, 1, s) == 0) return 0;
-        destroy_color_fbos(d);
+        int tries[3] = { s, s > 4 ? 4 : (s > 2 ? 2 : 0), 0 }, nt = ROBIN_GL_ES ? 1 : 3;
+        for (int k = 0; k < nt; k++) {
+            int ms = tries[k];
+            if (k > 0 && ms == tries[k - 1]) continue;
+            int allow_r11f = d->caps.has_r11f_rt && !(d->caps.is_mobile && ms >= 2);
+            if (allow_r11f && build_color_fbos(d, d->w, d->h, 2, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
+            destroy_color_fbos(d);
+            if (d->caps.has_rgba16f_rt && build_color_fbos(d, d->w, d->h, 1, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
+            destroy_color_fbos(d);
+        }
         d->profile.use_hdr_f16 = 0;
     }
     if (build_color_fbos(d, d->w, d->h, 0, s) == 0) return 0;
@@ -467,29 +483,43 @@ void draw_gl_destroy(DrawGL *d)
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
-void draw_gl_set_texture_rgba(DrawGL *d, int ti, int w, int h, int is_srgb, const uint8_t *rgba)
+void draw_gl_bind_tex_for_upload(DrawGL *d, int ti)
 {
-    if (!d || ti < 0 || ti >= ROBIN_MAX_TEX || w <= 0 || h <= 0 || !rgba) return;
+    if (!d || ti < 0 || ti >= ROBIN_MAX_TEX) return;
     if (d->tex[ti] && d->tex_external[ti]) { d->tex[ti] = 0; d->tex_external[ti] = 0; }
     if (!d->tex[ti]) glGenTextures(1, &d->tex[ti]);
     glBindTexture(GL_TEXTURE_2D, d->tex[ti]); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     while (glGetError() != GL_NO_ERROR) {}
-    glTexImage2D(GL_TEXTURE_2D, 0, is_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    if (glGetError() != GL_NO_ERROR) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        while (glGetError() != GL_NO_ERROR) {}
-    }
+}
+
+void draw_gl_finish_tex_upload(DrawGL *d, int ti)
+{
+    if (!d || ti < 0 || ti >= ROBIN_MAX_TEX || !d->tex[ti]) return;
+    glBindTexture(GL_TEXTURE_2D, d->tex[ti]);
+    while (glGetError() != GL_NO_ERROR) {}
     glGenerateMipmap(GL_TEXTURE_2D);
     int has_mip = (glGetError() == GL_NO_ERROR);
     d->tex_has_mip[ti] = (uint8_t)has_mip;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, has_mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    if (!has_mip) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, has_mip ? 1000 : 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     if (has_mip && d->caps.has_aniso && d->caps.max_aniso > 1.0f)
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, d->caps.max_aniso > 16.0f ? 16.0f : d->caps.max_aniso);
     glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void draw_gl_set_texture_rgba(DrawGL *d, int ti, int w, int h, int is_srgb, const uint8_t *rgba)
+{
+    if (!d || ti < 0 || ti >= ROBIN_MAX_TEX || w <= 0 || h <= 0 || !rgba) return;
+    draw_gl_bind_tex_for_upload(d, ti);
+    glTexImage2D(GL_TEXTURE_2D, 0, is_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() != GL_NO_ERROR) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        while (glGetError() != GL_NO_ERROR) {}
+    }
+    draw_gl_finish_tex_upload(d, ti);
 }
 
 void draw_gl_set_external_tex(DrawGL *d, int ti, uint32_t id)

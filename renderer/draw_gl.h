@@ -22,6 +22,8 @@ void draw_gl_destroy(DrawGL *d);
 
 int  draw_gl_upload_textures_rtex(DrawGL *d, const BodyPack *pk, char *err, size_t errlen);
 void draw_gl_set_texture_rgba(DrawGL *d, int tex_idx, int w, int h, int is_srgb, const uint8_t *rgba);
+void draw_gl_bind_tex_for_upload(DrawGL *d, int tex_idx);
+void draw_gl_finish_tex_upload(DrawGL *d, int tex_idx);
 void draw_gl_set_external_tex(DrawGL *d, int tex_idx, uint32_t gl_tex_id);
 
 int  draw_gl_resize(DrawGL *d, int width, int height);

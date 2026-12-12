@@ -4,6 +4,24 @@
 
 #include "rmath.h"
 #include <stdint.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
+static inline int ctz64(uint64_t x)
+{
+#if defined(_MSC_VER)
+    unsigned long idx = 0;
+    _BitScanForward64(&idx, x);
+    return (int)idx;
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(x);
+#else
+    int n = 0;
+    while (x && !(x & 1ull)) { x >>= 1; n++; }
+    return n;
+#endif
+}
 
 #define MSP_MAXW 4
 #define MSP_NBIN 64

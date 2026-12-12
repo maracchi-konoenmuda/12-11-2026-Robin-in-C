@@ -526,7 +526,7 @@ static void bins_query(const MSpring *s, const double *box, const uint64_t *cand
 static inline int next_bit(uint64_t *m, int nw, int *w)
 {
     while (*w < nw) {
-        if (m[*w]) { int i = __builtin_ctzll(m[*w]); m[*w] &= m[*w] - 1; return *w * 64 + i; }
+        if (m[*w]) { int i = ctz64(m[*w]); m[*w] &= m[*w] - 1; return *w * 64 + i; }
         (*w)++;
     }
     return -1;

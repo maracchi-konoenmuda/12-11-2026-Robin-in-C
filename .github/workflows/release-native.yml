@@ -31,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Pillow for native .rtex export
+        run: python -m pip install --quiet Pillow
+
       - name: Install Linux deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libgl-dev cmake ninja-build
@@ -44,8 +47,7 @@ jobs:
           $dir = "dist/robin_live-windows-x64"
           New-Item -ItemType Directory -Force -Path "$dir/pack" | Out-Null
           Copy-Item build/Release/robin_live.exe "$dir/"
-          Copy-Item web/assets/robin.pack, web/assets/look.side "$dir/pack/" -ErrorAction SilentlyContinue
-          if (Test-Path web/assets/textures) { Copy-Item -Recurse web/assets/textures "$dir/pack/textures" }
+          python tools/convert_assets.py --to-rtex web/assets "$dir/pack"
           Compress-Archive -Path "$dir/*" -DestinationPath dist/robin_live-windows-x64.zip -Force
 
       - name: Build macOS Universal (.app bundle)
@@ -58,8 +60,7 @@ jobs:
           APP="dist/RobinLive.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/pack"
           cp build/robin_live "$APP/Contents/MacOS/robin_live"
-          cp web/assets/robin.pack web/assets/look.side "$APP/Contents/Resources/pack/" 2>/dev/null || true
-          [ -d web/assets/textures ] && cp -R web/assets/textures "$APP/Contents/Resources/pack/textures"
+          python3 tools/convert_assets.py --to-rtex web/assets "$APP/Contents/Resources/pack"
           cat > "$APP/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -82,8 +83,7 @@ jobs:
           DIR="dist/robin_live-${{ matrix.id }}"
           mkdir -p "$DIR/pack"
           cp build/robin_live "$DIR/"
-          cp web/assets/robin.pack web/assets/look.side "$DIR/pack/" 2>/dev/null || true
-          [ -d web/assets/textures ] && cp -R web/assets/textures "$DIR/pack/textures"
+          python3 tools/convert_assets.py --to-rtex web/assets "$DIR/pack"
           tar -czf "dist/robin_live-${{ matrix.id }}.tar.gz" -C dist "robin_live-${{ matrix.id }}"
 
       - uses: actions/upload-artifact@v4
