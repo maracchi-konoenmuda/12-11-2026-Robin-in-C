@@ -47,7 +47,7 @@ html, body {
 }
 .pill {
   display: inline-flex; align-items: center; gap: 8px; padding: 6px 11px;
-  border-radius: 999px; width: fit-content; pointer-events: auto;
+  border-radius: 999px; width: fit-content; white-space: nowrap; pointer-events: auto;
 }
 .dot {
   width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
@@ -162,6 +162,9 @@ html, body {
 #loading-error.visible { display: block; }
 
 @media (max-width: 640px) {
+  .pill { gap: 6px; padding: 5px 9px; }
+  .brand, #fps-badge { font-size: 10.5px; }
+  #tier-badge { font-size: 10px; }
   #status-line { max-width: calc(100vw - 136px - var(--sl) - var(--sr)); font-size: 10.5px; }
   #drawer { top: auto; left: calc(10px + var(--sl)); right: calc(10px + var(--sr)); bottom: calc(10px + var(--sb)); width: auto; max-height: 62vh; max-height: 62dvh; }
   #drawer.collapsed { transform: translateY(calc(100% + 24px)); }

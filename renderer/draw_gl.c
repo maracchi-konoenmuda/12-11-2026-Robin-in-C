@@ -135,7 +135,7 @@ struct DrawGL {
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vb_static, vb_dyn, ib, ib_shell, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
-    GLuint tex[ROBIN_MAX_TEX], tex_white, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, prog[P_COUNT];
+    GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
@@ -463,9 +463,12 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     d->samp_nearest   = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 0);
     d->samp_shadow    = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 1);
 
-    static const uint8_t WHITE[4] = {255, 255, 255, 255};
+    static const uint8_t WHITE[4] = {255, 255, 255, 255}, NEUTRAL[4] = {0, 0, 0, 255};
     glGenTextures(1, &d->tex_white); glBindTexture(GL_TEXTURE_2D, d->tex_white); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, WHITE);
+    set_tex_nearest(0);
+    glGenTextures(1, &d->tex_neutral); glBindTexture(GL_TEXTURE_2D, d->tex_neutral);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NEUTRAL);
     set_tex_nearest(0); glBindTexture(GL_TEXTURE_2D, 0);
     if (create_framebuffers(d)) { set_err(err, el, "FBO init failed (%dx%d, shadow %d)", d->w, d->h, d->profile.shadow_size); draw_gl_destroy(d); return NULL; }
     return d;
@@ -477,7 +480,7 @@ void draw_gl_destroy(DrawGL *d)
     destroy_framebuffers(d);
     for (int i = 0; i < P_COUNT; i++) if (d->prog[i]) glDeleteProgram(d->prog[i]);
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
-    glDeleteTextures(1, &d->tex_white);
+    glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
     GLuint samps[4] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
     glDeleteSamplers(4, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
@@ -488,6 +491,7 @@ void draw_gl_bind_tex_for_upload(DrawGL *d, int ti)
     if (!d || ti < 0 || ti >= ROBIN_MAX_TEX) return;
     if (d->tex[ti] && d->tex_external[ti]) { d->tex[ti] = 0; d->tex_external[ti] = 0; }
     if (!d->tex[ti]) glGenTextures(1, &d->tex[ti]);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, d->tex[ti]); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     while (glGetError() != GL_NO_ERROR) {}
 }
@@ -567,7 +571,8 @@ static void bind_slot(const DrawGL *d, const SlotDraw *sd, int pt_light)
     for (int i = 0; i < 9; i++) {
         glActiveTexture((GLenum)(GL_TEXTURE0 + i));
         int ti = sd->tex[i], ok = (ti >= 0 && ti < ROBIN_MAX_TEX && d->tex[ti]);
-        glBindTexture(GL_TEXTURE_2D, ok ? d->tex[ti] : d->tex_white);
+        GLuint fallback = (i == 2 || i == 3) ? d->tex_neutral : d->tex_white;
+        glBindTexture(GL_TEXTURE_2D, ok ? d->tex[ti] : fallback);
         glBindSampler((GLuint)i, (i == 1 && pt_light) ? d->samp_nearest : (ok && !d->tex_has_mip[ti] ? d->samp_lin_nomip : d->samp_lin));
     }
 }

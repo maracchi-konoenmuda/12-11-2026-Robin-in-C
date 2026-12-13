@@ -27,7 +27,7 @@
   const canvas = $('canvas'), gestureSelect = $('gesture-select');
   const tierSelect = $('tier-select'), drawer = $('drawer'), drawerToggle = $('drawer-toggle');
 
-  let Module = null, api = null, ready = false;
+  let Module = null, api = null, ready = false, texStat = '';
 
   const setProgress = (f, stage, bytes) => {
     const pct = Math.max(0, Math.min(100, Math.round(f * 100)));
@@ -64,28 +64,47 @@
       list.forEach(([label, key, kbd, bid, active]) => $(id).append(mkBtn(label, { kbd, id: bid, active, dataset: { key } })));
   }
 
-  async function fetchBin(url, onBytes) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-    if (!res.body?.getReader) {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      onBytes(buf.byteLength);
-      return buf;
+  async function fetchBin(url, onBytes, retries = 3) {
+    let lastErr;
+    for (let attempt = 0; attempt < retries; attempt++) {
+      let got = 0;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        if (!res.body?.getReader) {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          onBytes(buf.byteLength);
+          return buf;
+        }
+        const len = parseInt(res.headers.get('content-length') || '0', 10);
+        const reader = res.body.getReader(), chunks = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value); got += value.byteLength; onBytes(value.byteLength);
+        }
+        const out = new Uint8Array(Math.max(len, got));
+        let off = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          out.set(chunks[i], off); off += chunks[i].byteLength; chunks[i] = null;
+        }
+        return off === out.byteLength ? out : out.subarray(0, off);
+      } catch (err) {
+        lastErr = err;
+        if (got) onBytes(-got);
+        if (attempt + 1 < retries) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
     }
-    const len = parseInt(res.headers.get('content-length') || '0', 10);
-    const reader = res.body.getReader(), chunks = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value); got += value.byteLength; onBytes(value.byteLength);
-    }
-    const out = new Uint8Array(Math.max(len, got));
-    let off = 0;
-    for (let i = 0; i < chunks.length; i++) {
-      out.set(chunks[i], off); off += chunks[i].byteLength; chunks[i] = null;
-    }
-    return off === out.byteLength ? out : out.subarray(0, off);
+    throw lastErr;
+  }
+
+  function downscaleImg(img, maxDim) {
+    const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+    const s = maxDim / Math.max(w, h);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+    c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
+    return c;
   }
 
   function loadImgFromBlob(blob) {
@@ -113,7 +132,7 @@
   function refreshGpu() {
     if (!ready) return;
     $('tier-badge').textContent = TIERS[api.getTier()] || 'Auto';
-    $('gpu-info').textContent = api.gpuInfo() || 'WebGL2 Active';
+    $('gpu-info').textContent = (api.gpuInfo() || 'WebGL2 Active') + texStat;
   }
 
   function refreshHud() {
@@ -325,6 +344,7 @@
 
     /* Stream & upload textures directly to WebGL2 (zero 2D canvas premultiply, zero WASM scratch RAM) */
     const nTex = api.texCount();
+    let texOk = 0;
     for (let i = 0; i < nTex; i++) {
       const key = api.texFile(i), srgb = api.texIsSrgb(i);
       const webpRel = texMap[key]?.webp || key.replace(/\.rtex$/i, '.webp');
@@ -333,13 +353,22 @@
         const bytes = await fetchBin(`assets/${webpRel}`, onBytes);
         const img = await loadImgFromBlob(new Blob([bytes], { type: 'image/webp' }));
         window.__robinUploadImg = img;
-        api.uploadTexImg(i, srgb);
+        let urc = api.uploadTexImg(i, srgb);
+        if (urc !== 0 && Math.max(img.naturalWidth || 0, img.naturalHeight || 0) > 1024) {
+          const small = downscaleImg(img, 1024);
+          window.__robinUploadImg = small;
+          urc = api.uploadTexImg(i, srgb);
+          small.width = small.height = 0;
+        }
         window.__robinUploadImg = null;
+        if (urc === 0) texOk++;
+        else console.error(`Texture GL upload failed (${key}, rc=${urc})`);
       } catch (err) {
         window.__robinUploadImg = null;
         console.error(`Texture upload error (${key}):`, err);
       }
     }
+    texStat = ` | ${texOk}/${nTex} tex`;
 
     ready = true;
     syncCanvasSize();

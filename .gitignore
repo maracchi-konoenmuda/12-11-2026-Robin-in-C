@@ -8,3 +8,4 @@ __pycache__/
 .DS_Store
 web/robin.js
 web/robin.wasm
+user_bugs/

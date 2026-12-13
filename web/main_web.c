@@ -139,12 +139,14 @@ EM_JS(int, js_upload_bound_tex_img, (int srgb), {
     ctx.pixelStorei(ctx.UNPACK_COLORSPACE_CONVERSION_WEBGL, ctx.NONE);
     while (ctx.getError() !== ctx.NO_ERROR) {}
     ctx.texImage2D(ctx.TEXTURE_2D, 0, srgb ? ctx.SRGB8_ALPHA8 : ctx.RGBA8, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
-    if (ctx.getError() !== ctx.NO_ERROR) {
+    var err = ctx.getError();
+    if (err !== ctx.NO_ERROR) {
         ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA8, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
+        err = ctx.getError();
         while (ctx.getError() !== ctx.NO_ERROR) {}
     }
     ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-    return 0;
+    return err === ctx.NO_ERROR ? 0 : -2;
 });
 
 EMSCRIPTEN_KEEPALIVE int robin_web_upload_tex_img(int i, int srgb) {
