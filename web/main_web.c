@@ -81,6 +81,7 @@ int robin_web_init(const uint8_t *pack_buf, int pack_len,
         if (g.ctx <= 0) { g.ctx = 0; return -2; }
     }
     if (emscripten_webgl_make_context_current(g.ctx) != EMSCRIPTEN_RESULT_SUCCESS) return -3;
+    emscripten_webgl_enable_extension(g.ctx, "WEBGL_debug_renderer_info");
 
     char err[512] = "";
     /* take_ownership = 1 avoids duplicating the 67.7 MB pack buffer in WASM RAM */
