@@ -85,18 +85,30 @@ static void live_out(LiveApp *a) {
     body_pose(a->pk, &a->fr);
 }
 
+static int ensure_skirt(LiveApp *a) {
+    if (a->st_hand) return 1;
+    if (a->sk_tried) return 0;
+    a->sk_tried = 1;
+    char e[256];
+    a->st_hand = skirt_touch_create(a->pk, e, sizeof e);
+    return a->st_hand != NULL;
+}
+
 static void app_skirt(LiveApp *a, double dt) {
-    SkirtTouch *show = a->sk_fore ? a->st_fore : a->sk_hand ? a->st_hand : NULL;
-    SkirtTouch *both[2] = { a->st_hand, a->st_fore };
-    if (dt > 0.0) for (int i = 0; i < 2; i++) {
-        if (!both[i] || both[i] == show) continue;
+    if ((!a->sk_hand && !a->sk_fore) || !a->st_hand) { a->fr.custom_pos = 0; a->sk_snap = 0; return; }
+    a->fr.custom_pos = 1;
+    if (dt <= 0.0 && a->sk_snap) {
         const uint32_t *pts; const float *disp;
-        int n = skirt_touch_points(both[i], &pts, &disp);
-        for (int k = 0; k < n; k++) memcpy(a->sk_save + 3*(size_t)k, a->fr.pos + 3*(size_t)pts[k], 12);
-        skirt_touch_apply(both[i], a->pk, &a->fr, dt);
-        for (int k = 0; k < n; k++) memcpy(a->fr.pos + 3*(size_t)pts[k], a->sk_save + 3*(size_t)k, 12);
+        int n = skirt_touch_points(a->st_hand, &pts, &disp);
+        skirt_touch_apply(a->st_hand, a->pk, &a->fr, 0.5);
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < 3; k++) a->fr.pos[3 * (size_t)pts[i] + k] -= disp[3 * (size_t)i + k];
+        skirt_touch_apply(a->st_hand, a->pk, &a->fr, 0.5);
+        a->sk_snap = 0;
+        return;
     }
-    if (show) skirt_touch_apply(show, a->pk, &a->fr, dt);
+    skirt_touch_apply(a->st_hand, a->pk, &a->fr, dt);
+    a->sk_snap = 0;
 }
 
 static void cam_put(LiveCam *c, const float x[5]) {
@@ -143,14 +155,19 @@ static void cam_view(LiveCam *c, const BodyPack *pk, const BodyFrame *fr, double
 /* ------------------------------------------------------------------------------------------ */
 /* Public API */
 
-int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
-                  double aspect, char *err, size_t errlen) {
+int live_app_init_ex(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks, int low_spec,
+                     double aspect, char *err, size_t errlen) {
     BodyFrame fit = {0};
     memset(a, 0, sizeof *a);
-    a->pk = pk; a->in_place = in_place; a->cam.head = -1;
+    a->pk = pk; a->in_place = in_place; a->low_spec = low_spec != 0; a->cam.head = -1;
     for (int k = 0; k < 4; k++) a->eye[k] = -1;
 
     MotionConfig cfg; motion_config_default(&cfg);
+    if (a->low_spec) {
+        cfg.keep_out = 0;
+        cfg.adapt = 0;
+        cfg.max_catchup = 2;
+    }
     if (!(a->m = motion_create(pk, &cfg, err, errlen))) goto fail;
     if (body_frame_init(&a->fr, pk) != 0 || body_frame_init(&fit, pk) != 0) { set_err(err, errlen, "out of memory"); goto fail; }
 
@@ -215,14 +232,6 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
         for (int k = 0; k < 4; k++) a->eye[k] = body_find_bone(pk, EYE_BONES[k]);
         a->pu_all = 1;
     }
-    if ((a->st_hand = skirt_touch_create(pk, e, sizeof e)) != NULL) {
-        a->st_fore = skirt_touch_create(pk, e, sizeof e);
-        if (a->st_fore && skirt_touch_forearm(a->st_fore, 1) != 0) { skirt_touch_free(a->st_fore); a->st_fore = NULL; }
-    }
-    const uint32_t *pts; const float *disp;
-    int n_sk = a->st_hand ? skirt_touch_points(a->st_hand, &pts, &disp) : 0;
-    if (a->st_fore) { int nf = skirt_touch_points(a->st_fore, &pts, &disp); if (nf > n_sk) n_sk = nf; }
-    if (!(a->sk_save = malloc(sizeof(float) * 3 * (size_t)(n_sk + 1)))) { set_err(err, errlen, "out of memory"); goto fail; }
 
     live_out(a); live_place(a, &a->fr, 1); frame_finish(pk, &a->fr);
     cam_view(&a->cam, pk, &a->fr, asp, 0.0, &a->view);
@@ -232,6 +241,11 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
 fail:
     body_frame_free(&fit); live_app_free(a);
     return -1;
+}
+
+int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
+                  double aspect, char *err, size_t errlen) {
+    return live_app_init_ex(a, pk, in_place, auto_blinks, 0, aspect, err, errlen);
 }
 
 void live_app_free(LiveApp *a) {
@@ -339,11 +353,18 @@ void live_app_key(LiveApp *a, int key, int shift_down) {
         if (nset > 0) motion_request(a->m, motion_set_name(a->m, a->sel), shift_down ? -1.0 : 2.0); break;
     case ROBIN_KEY_U: motion_release(a->m); break;
     case ROBIN_KEY_SPACE: case ROBIN_KEY_P: a->paused = !a->paused; break;
-    case ROBIN_KEY_H: case ROBIN_KEY_J:
-        if (!(key == ROBIN_KEY_H ? a->st_hand : a->st_fore)) break;
+    case ROBIN_KEY_H: case ROBIN_KEY_J: {
+        if (!ensure_skirt(a)) break;
+        int was_on = a->sk_hand || a->sk_fore;
         if (key == ROBIN_KEY_H) { a->sk_hand = !a->sk_hand; a->sk_fore = a->sk_fore && a->sk_hand; }
-        else { a->sk_fore = !a->sk_fore; a->sk_hand = a->sk_hand || a->sk_fore; }
-        a->repose = 1; break;
+        else {
+            if (!a->sk_fore && skirt_touch_forearm(a->st_hand, 1) != 0) break;
+            a->sk_fore = !a->sk_fore; a->sk_hand = a->sk_hand || a->sk_fore;
+        }
+        if (!was_on && (a->sk_hand || a->sk_fore)) skirt_touch_reset(a->st_hand);
+        skirt_touch_forearm(a->st_hand, a->sk_fore);
+        a->sk_snap = 1; a->repose = 1; break;
+    }
     case ROBIN_KEY_K: case ROBIN_KEY_O:
         if (!a->pu_all) break;
         a->sq_on ^= (key == ROBIN_KEY_K); a->gl_on ^= (key == ROBIN_KEY_O); a->repose = 1; break;

@@ -450,6 +450,16 @@ int skirt_touch_forearm(SkirtTouch *st, int on)
     return 0;
 }
 
+void skirt_touch_reset(SkirtTouch *st)
+{
+    if (!st) return;
+    memset(st->disp, 0, sizeof(float) * 3 * (size_t)st->npt);
+    for (int s = 0; s < 2; s++) {
+        st->h[s].gate = 1.0; st->h[s].have_prev = 0;
+        st->f[s].gate = 1.0; st->f[s].have_prev = 0;
+    }
+}
+
 static void bounds(double hA, double dh, double Lp2, double tc, double dp2, double r, double rr, double *lo, double *hi)
 {
     double kap = rr / r, dhs = dh * kap;

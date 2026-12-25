@@ -37,6 +37,7 @@ static RobinGpuTier parse_quality(const char *s)
     if (robin_stristr(s, "high"))  return ROBIN_GPU_HIGH;
     if (robin_stristr(s, "med"))   return ROBIN_GPU_MEDIUM;
     if (robin_stristr(s, "low"))   return ROBIN_GPU_LOW;
+    if (robin_stristr(s, "eco") || robin_stristr(s, "potato")) return ROBIN_GPU_ECO;
     return ROBIN_GPU_AUTO;
 }
 
@@ -82,9 +83,9 @@ int main(int argc, char **argv)
     RobinGpuTier tier = ROBIN_GPU_AUTO;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--keys") || !strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            puts("Robin Live (SDL2) — robin_live [--pack <path>] [--quality auto|ultra|high|medium|low] [--size WxH] [--root-motion] [--no-blinks]\n"
+            puts("Robin Live (SDL2) — robin_live [--pack <path>] [--quality auto|ultra|high|medium|low|eco] [--size WxH] [--root-motion] [--no-blinks]\n"
                  "  Mouse / Touch : Left/1-finger orbit | Wheel/pinch zoom | Right/Mid/2-finger pan | Double-tap preset\n"
-                 "  Camera / Tier : F1-F4 (Full/Waist/Face/Behind) | Home/R/0 reset | T follow | F5-F8 Ultra/High/Med/Low\n"
+                 "  Camera / Tier : F1-F4 (Full/Waist/Face/Behind) | Home/R/0 reset | T follow | F5-F9 Ultra/High/Med/Low/Eco\n"
                  "  Gestures/Face : Left/Right select | Enter/G play | Shift+Enter hold | U release | I idle | X stop | 1-7 moods\n"
                  "                  L look | F face | B blink | A auto-blink | M mouth | H/J skirt | K/O eye | Space/P pause | Esc quit");
             return 0;
@@ -187,7 +188,7 @@ int main(int argc, char **argv)
             case SDL_KEYDOWN:
                 if (!e.key.repeat) {
                     SDL_Keycode sym = e.key.keysym.sym;
-                    if (sym >= SDLK_F5 && sym <= SDLK_F8) {
+                    if (sym >= SDLK_F5 && sym <= SDLK_F9) {
                         draw_gl_set_tier(gl, (RobinGpuTier)(ROBIN_GPU_ULTRA + (int)(sym - SDLK_F5)));
                         app.dirty = title_dirty = 1;
                     } else {

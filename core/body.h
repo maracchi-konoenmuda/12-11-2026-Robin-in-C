@@ -185,7 +185,9 @@ typedef struct BodyPack {
     const BodyArray *arrays;        uint32_t n_arrays;
     const uint8_t *array_data;      uint64_t array_data_size;
     const char *settings;           uint32_t settings_size;
-    float *rest_inv;
+    float *rest_inv, *pt_wgt_c;
+    uint16_t *pt_bone_c;
+    uint8_t *pt_nbone;
     uint32_t n_chan, max_infl;
     char dir[512];
 } BodyPack;
@@ -198,6 +200,7 @@ typedef struct BodyFrame {
     float *pos;          /* n_points * 3 */
     float *attach;       /* n_attach * 16 */
     float arm_world[16];
+    uint8_t custom_pos;  /* 1 when fr->pos has post-skinning CPU edits (e.g. SkirtTouch) */
 } BodyFrame;
 
 int body_load(BodyPack *pk, const char *path, char *err, size_t errlen);

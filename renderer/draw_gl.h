@@ -18,6 +18,9 @@ typedef void *(*RobinGlGetProc)(const char *name);
 DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t look_side_len,
                        int width, int height, RobinGpuTier tier, RobinGlGetProc gl_loader,
                        char *err, size_t errlen);
+DrawGL *draw_gl_create_ex(const BodyPack *pk, const uint8_t *look_side_buf, size_t look_side_len,
+                          int width, int height, RobinGpuTier tier, int host_flags,
+                          RobinGlGetProc gl_loader, char *err, size_t errlen);
 void draw_gl_destroy(DrawGL *d);
 
 int  draw_gl_upload_textures_rtex(DrawGL *d, const BodyPack *pk, char *err, size_t errlen);

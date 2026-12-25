@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "body.h"
@@ -15,7 +16,7 @@
 static inline float r_clampf(float x, float lo, float hi) { return !(x >= lo) ? lo : (x > hi ? hi : x); }
 static inline double r_clampd(double x, double lo, double hi) { return !(x >= lo) ? lo : (x > hi ? hi : x); }
 
-/* float3 helpers */
+/* float3 helpers (single sqrtf + reciprocal multiply: stays in FPU/SIMD registers with zero GPR<->XMM stall) */
 static inline float v3f_dot(const float a[3], const float b[3]) {
     return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 }
@@ -24,15 +25,17 @@ static inline void v3f_cross(float o[3], const float a[3], const float b[3]) {
     o[0] = x; o[1] = y; o[2] = z;
 }
 static inline float v3f_norm(float v[3]) {
-    float l = sqrtf(v3f_dot(v, v));
-    if (l > 1e-35f) { v[0] /= l; v[1] /= l; v[2] /= l; } else { v[0] = v[1] = v[2] = 0.0f; }
-    return l;
-}
-static inline float v3f_norm_mul(float v[3]) {
     float l2 = v3f_dot(v, v);
-    if (l2 > 1e-35f) { float inv = 1.0f / sqrtf(l2); v[0] *= inv; v[1] *= inv; v[2] *= inv; return sqrtf(l2); }
+    if (l2 > 1e-35f) {
+        float l = sqrtf(l2), inv = 1.0f / l;
+        v[0] *= inv; v[1] *= inv; v[2] *= inv;
+        return l;
+    }
     v[0] = v[1] = v[2] = 0.0f;
     return 0.0f;
+}
+static inline float v3f_norm_mul(float v[3]) {
+    return v3f_norm(v);
 }
 
 /* double3 helpers */
