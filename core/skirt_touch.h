@@ -11,6 +11,7 @@ typedef struct SkirtTouch SkirtTouch;
 SkirtTouch *skirt_touch_create(const BodyPack *pk, char *err, size_t errlen);
 void skirt_touch_free(SkirtTouch *st);
 int skirt_touch_forearm(SkirtTouch *st, int on);
+void skirt_touch_reset(SkirtTouch *st);
 void skirt_touch_apply(SkirtTouch *st, const BodyPack *pk, BodyFrame *fr, double dt);
 int skirt_touch_points(const SkirtTouch *st, const uint32_t **pts, const float **disp);
 

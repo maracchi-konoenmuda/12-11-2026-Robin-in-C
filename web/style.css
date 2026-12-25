@@ -44,6 +44,7 @@ html, body {
   position: fixed; top: calc(14px + var(--st)); left: calc(14px + var(--sl));
   z-index: 20; display: flex; flex-direction: column; gap: 6px;
   max-width: calc(100vw - 136px - var(--sl) - var(--sr)); pointer-events: none;
+  contain: layout style;
 }
 .pill {
   display: inline-flex; align-items: center; gap: 8px; padding: 6px 11px;
@@ -63,6 +64,54 @@ html, body {
   background: rgba(15, 18, 28, 0.58); border: 1px solid rgba(255, 255, 255, 0.07);
   font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.warn-banner {
+  display: flex; align-items: flex-start; gap: 8px; max-width: 440px;
+  padding: 8px 10px; border-radius: var(--rs); pointer-events: auto;
+  background: rgba(38, 26, 10, 0.84); border: 1px solid rgba(245, 158, 11, 0.45);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  font-size: 11.5px; line-height: 1.45; color: #fde68a;
+}
+.warn-banner[hidden] { display: none; }
+.warn-text { flex: 1; min-width: 0; }
+.warn-text strong { color: #fffbeb; font-weight: 600; }
+.warn-text code {
+  font: 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 1px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.1); color: #fef3c7;
+}
+.warn-close {
+  appearance: none; flex-shrink: 0; width: 22px; height: 22px; border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(255, 255, 255, 0.06);
+  color: #fde68a; font: 600 14px/1 inherit; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.warn-close:hover { background: rgba(245, 158, 11, 0.22); color: #fffbeb; }
+.warn-banner.info-banner {
+  background: rgba(18, 24, 42, 0.88); border-color: var(--accent-bd); color: var(--text);
+  align-items: center;
+}
+.warn-banner.info-banner .warn-text strong { color: #fff; }
+.warn-banner.info-banner .warn-close { border-color: var(--border-hi); color: var(--dim); }
+.warn-banner.info-banner .warn-close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.warn-act {
+  appearance: none; flex-shrink: 0; height: 24px; padding: 0 9px; border-radius: 6px;
+  border: 1px solid var(--accent-bd); background: var(--accent-bg);
+  color: #fff; font: 600 11px/1 inherit; cursor: pointer; white-space: nowrap;
+}
+.warn-act:hover { background: rgba(155, 140, 255, 0.34); }
+.warn-act[hidden] { display: none; }
+
+/* Disable expensive multi-pass compositor backdrop-filter blurs over active WebGL canvas on mobile/low-spec */
+body.low-spec .glass, body.low-spec .pill, body.low-spec #drawer-toggle,
+body.low-spec #drawer, body.low-spec .card, body.low-spec .warn-banner {
+  background: rgba(14, 17, 27, 0.93);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+body.low-spec .warn-banner { background: rgba(38, 26, 10, 0.94); }
+body.low-spec .warn-banner.info-banner { background: rgba(18, 24, 42, 0.95); }
+body.low-spec #progress-fill { transition: none; }
+body.low-spec .orb { animation: none; }
 
 #drawer-toggle {
   position: fixed; top: calc(14px + var(--st)); right: calc(14px + var(--sr));
@@ -80,6 +129,7 @@ html, body {
   bottom: calc(14px + var(--sb)); width: 312px; max-width: calc(100vw - 28px - var(--sl) - var(--sr));
   z-index: 25; display: flex; flex-direction: column; border-radius: var(--r); overflow: hidden;
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s;
+  contain: layout style;
 }
 #drawer.collapsed { transform: translateX(calc(100% + 28px)); opacity: 0; pointer-events: none; }
 
@@ -166,6 +216,7 @@ html, body {
   .brand, #fps-badge { font-size: 10.5px; }
   #tier-badge { font-size: 10px; }
   #status-line { max-width: calc(100vw - 136px - var(--sl) - var(--sr)); font-size: 10.5px; }
+  .warn-banner { max-width: calc(100vw - 28px - var(--sl) - var(--sr)); font-size: 10.5px; }
   #drawer { top: auto; left: calc(10px + var(--sl)); right: calc(10px + var(--sr)); bottom: calc(10px + var(--sb)); width: auto; max-height: 62vh; max-height: 62dvh; }
   #drawer.collapsed { transform: translateY(calc(100% + 24px)); }
 }

@@ -544,16 +544,20 @@ static inline int point_out(const double *p, const double *sb, double e)
            p[2] + e < sb[2] || p[2] - e > sb[5];
 }
 
-static inline int pair_contact(const double *x, const double *A, const double *B, double con, double taper,
-                               double cap, double *c, double *d, double *dist, double *eff)
+static inline int pair_contact_ab(const double *x, const double *A, const double *ab, double inv_den,
+                                  double con, double taper, double cap,
+                                  double *c, double *d, double *dist, double *eff)
 {
-    double ab[3], xa[3];
-    v3sub(ab, B, A); v3sub(xa, x, A);
-    double den = v3d_dot(ab, ab), t = r_clampd(v3d_dot(xa, ab) / (den > 1e-12 ? den : 1e-12), 0.0, 1.0);
-    for (int i = 0; i < 3; i++) { c[i] = A[i] + t * ab[i]; d[i] = x[i] - c[i]; }
-    *dist = v3d_len(d);
+    double xa[3] = { x[0] - A[0], x[1] - A[1], x[2] - A[2] };
+    double t = r_clampd(v3d_dot(xa, ab) * inv_den, 0.0, 1.0);
     double e = con + taper * t;
-    *eff = e < cap ? e : cap;
+    if (e > cap) e = cap;
+    if (e <= 0.0) return 0;
+    for (int i = 0; i < 3; i++) { c[i] = A[i] + t * ab[i]; d[i] = x[i] - c[i]; }
+    double d2 = v3d_dot(d, d);
+    if (!(d2 < e * e)) return 0;
+    *dist = sqrt(d2);
+    *eff = e;
     return *eff - *dist > 0.0;
 }
 
@@ -562,13 +566,15 @@ static void particle_block(MSpring *s, int j, const double *prev)
     const double *x = s->x;
     int c = s->clc_c[j];
     const double *A = s->ca + 3 * c, *B = s->cb + 3 * c, *sb = s->segbox + 6 * c;
+    double ab[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+    double den = v3d_dot(ab, ab), inv_den = den > 1e-12 ? 1.0 / den : 0.0;
     double tp = s->taper[c] > 0.0 ? s->taper[c] : 0.0;
     for (int k = s->ge_off[j]; k < s->ge_off[j + 1]; k++) {
         int p = s->ge_p[k];
         const double *xp = x + 3 * p;
         if (point_out(xp, sb, (s->ge_con[k] + tp) * (1.0 + 1e-9) + 1e-9)) continue;
         double cc[3], d[3], dist, eff, push[3];
-        if (!pair_contact(xp, A, B, s->ge_con[k], s->taper[c], s->ge_cap[k], cc, d, &dist, &eff)) continue;
+        if (!pair_contact_ab(xp, A, ab, inv_den, s->ge_con[k], s->taper[c], s->ge_cap[k], cc, d, &dist, &eff)) continue;
         double f = (eff - dist) / (dist > 1e-9 ? dist : 1e-9);
         for (int i = 0; i < 3; i++) push[i] = f * d[i];
         if (prev) {
@@ -639,13 +645,15 @@ static void surface_block(MSpring *s, int q)
 {
     int c = s->rc_c[q];
     const double *A = s->ca + 3 * c, *B = s->cb + 3 * c, *sb = s->segbox + 6 * c;
+    double ab[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+    double den = v3d_dot(ab, ab), inv_den = den > 1e-12 ? 1.0 / den : 0.0;
     double tp = s->taper[c] > 0.0 ? s->taper[c] : 0.0;
     for (int e = s->re_off[q]; e < s->re_off[q + 1]; e++) {
         int k = s->re_k[e];
         const double *sp = s->spos + 3 * k;
         if (point_out(sp, sb, (s->re_con[e] + tp) * (1.0 + 1e-9) + 1e-9)) continue;
         double cc[3], d[3], dist, eff;
-        if (!pair_contact(sp, A, B, s->re_con[e], s->taper[c], s->re_cap[e], cc, d, &dist, &eff)) continue;
+        if (!pair_contact_ab(sp, A, ab, inv_den, s->re_con[e], s->taper[c], s->re_cap[e], cc, d, &dist, &eff)) continue;
         double f = (eff - dist) / (dist > 1e-9 ? dist : 1e-9), *ps = s->ps + 3 * k;
         if (!s->khit[k]) { s->khit[k] = 1; ps[0] = ps[1] = ps[2] = 0.0; }
         for (int i = 0; i < 3; i++) ps[i] += f * d[i];
@@ -666,8 +674,8 @@ static void collide_surface(MSpring *s, const double *rot)
             double s0 = k0 < k1 ? s->A_w[k0] * a[3 * s->A_col[k0] + i] : 0.0;
             double s1 = k0 < k1 ? s->A_w[k0] * x[3 * s->A_col[k0] + i] : 0.0;
             for (int k = k0 + 1; k < k1; k++) {
-                s0 = fma(s->A_w[k], a[3 * s->A_col[k] + i], s0);
-                s1 = fma(s->A_w[k], x[3 * s->A_col[k] + i], s1);
+                s0 += s->A_w[k] * a[3 * s->A_col[k] + i];
+                s1 += s->A_w[k] * x[3 * s->A_col[k] + i];
             }
             d0[i] = s0 - a[3 * s->sh[r] + i];
             d1[i] = s1 - h[i];
@@ -856,8 +864,8 @@ void msp_bake(const MSpring *s, const double *basis, double *pose, const double 
     for (int r = 0; r < s->N; r++) {
         int b = s->sbone[r], p = rig->parent[b];
         double m[16], pb0[16], head[3];
-        mm4(m, pose + 16 * (size_t)p, rig->rel + 16 * (size_t)b);
-        mm4(pb0, m, basis + 16 * (size_t)b);
+        mm4_affine(m, pose + 16 * (size_t)p, rig->rel + 16 * (size_t)b);
+        mm4_affine(pb0, m, basis + 16 * (size_t)b);
         m4_pos(head, pb0);
         int e0 = s->end_off[r], ne = s->end_off[r + 1] - e0;
         if (ne > 16) ne = 16;

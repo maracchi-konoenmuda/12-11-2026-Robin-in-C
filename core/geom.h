@@ -55,8 +55,9 @@ typedef struct SlotDraw {
 typedef struct Geom {
     uint32_t n_points, n_verts, n_polys, n_corners;
     uint32_t *poly_off, *poly_pt, *poly_vt;
-    int32_t *onb, *ref;
-    float *oc, *rest_fc, *cw;
+    int32_t *onb, *ref, *pt_rigid_bone;
+    uint8_t *poly_rigid;
+    float *oc, *rest_fc, *rest_rig, *cw, *vf;
     int8_t *rest_tan_w;
     uint32_t *pc_off, *pc_c, *pv_off, *pv_v;
 } Geom;
@@ -76,6 +77,10 @@ int geom_scene_init(GeomScene *sc, const BodyPack *pk, const uint8_t *look_side_
 void geom_scene_free(GeomScene *sc);
 void geom_scene_build_vb(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
                          float *out_13f_per_vert);
+void geom_scene_build_vb_ex(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
+                            float *out_13f_per_vert, int need_shell);
+void geom_scene_build_vb_fast(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
+                              float *out_13f_per_vert, int need_shell);
 void geom_pack_static_vb(const BodyPack *pk, float *out_16f_per_vert);
 uint32_t geom_count_shell_indices(const BodyPack *pk);
 void geom_pack_shell_ib(const BodyPack *pk, uint32_t *out_indices);

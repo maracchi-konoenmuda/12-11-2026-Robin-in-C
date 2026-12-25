@@ -53,12 +53,14 @@ typedef struct LiveApp {
     float *mval, *sk_save;
     int pu_all, sq_on, gl_on, eye[4];
     SkirtTouch *st_hand, *st_fore;
-    int sk_hand, sk_fore, sel, paused, dirty, closed, repose;
+    int sk_hand, sk_fore, sk_tried, sk_snap, low_spec, sel, paused, dirty, closed, repose;
     int pose_dirty;               /* 1 when fr->pos changed; 0 on camera-only redraw while paused */
 } LiveApp;
 
 int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
                   double aspect, char *err, size_t errlen);
+int live_app_init_ex(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks, int low_spec,
+                     double aspect, char *err, size_t errlen);
 void live_app_free(LiveApp *a);
 void live_app_resize(LiveApp *a, double aspect);
 int live_app_step(LiveApp *a, double dt, double aspect);

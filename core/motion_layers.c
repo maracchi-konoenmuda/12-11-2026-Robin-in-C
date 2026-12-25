@@ -188,9 +188,17 @@ int ml_init(Motion *m, char *err, size_t errlen)
         else rot_of(m->rig.rest + 16 * bs[k], m->Rrest[k]);
     }
 
+    uint8_t *gmark = calloc((size_t)nb, 1);
+    int *gchain = malloc(sizeof(int) * (size_t)nb), ngchain = 0;
     int n = m->ntab > 0 ? m->ntab : 1, k = 0, ks = 0;
     acc = calloc((size_t)n * 6, sizeof(double));
-    if (!acc) goto fail;
+    if (!gmark || !gchain || !acc) { free(gmark); free(gchain); goto fail; }
+    int gseeds[3] = {m->chest, m->head, m->eye[0]};
+    for (int j = 0; j < 3; j++)
+        for (int b = gseeds[j]; b >= 0; b = m->rig.parent[b]) gmark[b] = 1;
+    for (int b = 0; b < nb; b++) if (gmark[b]) gchain[ngchain++] = b;
+    free(gmark);
+
     double *ay = acc, *ap = acc + n, *by = acc + 2 * n, *bp = acc + 3 * n, *sh = acc + 4 * n, *se = acc + 5 * n;
     for (int c = 0; c < nclip; c++) {
         if (!m->in_scope[c]) continue;
@@ -198,8 +206,12 @@ int ml_init(Motion *m, char *err, size_t errlen)
         double fps = pk->clips[c].fps > 0 ? pk->clips[c].fps : 60.0, py = 0, pp = 0, qy = 0, qp = 0;
         for (int f = 0; f <= last && k < n; f++) {
             ml_sample_f(m, c, (double)f, 0, last, m->fs);
-            for (int i = 0; i < m->nc; i++) m->tmp[i] = (double)m->fs[i];
-            ik_pose(&m->ik, m->tmp, m->basis, m->pose);
+            for (int gi = 0; gi < ngchain; gi++) {
+                int b = gchain[gi];
+                for (int j = 0; j < 10; j++) m->tmp[10 * b + j] = (double)m->fs[10 * b + j];
+                mrig_basis_one(&m->rig, b, m->tmp, m->basis);
+                mrig_fk_one(&m->rig, b, m->basis, m->pose);
+            }
             double hy, hp, ey, ep;
             gaze_of(m, &hy, &hp, &ey, &ep);
             ay[k] = fabs(hy); ap[k] = fabs(hp); by[k] = fabs(ey); bp[k] = fabs(ep); k++;
@@ -211,6 +223,7 @@ int ml_init(Motion *m, char *err, size_t errlen)
             py = hy; pp = hp; qy = ey; qp = ep;
         }
     }
+    free(gchain);
     m->lim.head_yaw = p99(ay, k); m->lim.head_pitch = p99(ap, k);
     m->lim.eye_yaw = p99(by, k);  m->lim.eye_pitch = p99(bp, k);
     m->lim.head_speed = p99(sh, ks); m->lim.eye_speed = p99(se, ks);

@@ -153,10 +153,20 @@ static void eval_tracks(Motion *m, double *out) { eval_ahead(m, 0, out, m->tmp);
 
 static double ml_gap_deg(const Motion *m, const double *a, const double *b)
 {
-    double mx = 0.0;
-    for (int bone = 0; bone < m->nb; bone++)
-        if (!m->is_spring[bone]) mx = fmax(mx, mq_angle_deg(a + 10 * bone + 3, b + 10 * bone + 3));
-    return mx;
+    /* Minimum squared normalized cosine (dot^2 / (|a|^2 |b|^2)) corresponds to maximum rotation angle;
+     * avoids ~100 sqrt+asin calls per pose comparison during startup table & crossfade builds. */
+    double min_c2 = 1.0;
+    int best_b = -1;
+    for (int bone = 0; bone < m->nb; bone++) {
+        if (m->is_spring[bone]) continue;
+        const double *qa = a + 10 * bone + 3, *qb = b + 10 * bone + 3;
+        double na2 = q4_dot(qa, qa), nb2 = q4_dot(qb, qb);
+        if (na2 < 1e-24 || nb2 < 1e-24) continue;
+        double d = q4_dot(qa, qb);
+        double c2 = (d * d) / (na2 * nb2);
+        if (c2 < min_c2) { min_c2 = c2; best_b = bone; }
+    }
+    return best_b >= 0 ? mq_angle_deg(a + 10 * best_b + 3, b + 10 * best_b + 3) : 0.0;
 }
 
 static int clip_role(const Motion *m, int ci)
@@ -573,7 +583,7 @@ void motion_config_default(MotionConfig *c)
 {
     *c = (MotionConfig){.springs = 1, .feet = 1, .keep_out = 1, .adapt = 1,
                         .adapt_max_s = 1.0, .step_min_m = 0.005, .cooldown_s = 6.0,
-                        .interrupt_end_max_s = 2.0, .max_catchup = 8, .seed = 1};
+                        .interrupt_end_max_s = 2.0, .max_catchup = 3, .seed = 1};
 }
 
 static const char *short_name(const char *n)

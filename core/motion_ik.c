@@ -385,7 +385,7 @@ void ik_planted(const MIk *ik, const double *toe, int F, const double *lo, uint8
 
 static void deform_bones(MIk *ik, const double *pose, const int *bones, int n)
 {
-    for (int k = 0; k < n; k++) { int b = bones[k]; mm4(ik->deform + 16 * b, pose + 16 * b, ik->rig->rest_inv + 16 * b); }
+    for (int k = 0; k < n; k++) { int b = bones[k]; mm4_affine(ik->deform + 16 * b, pose + 16 * b, ik->rig->rest_inv + 16 * b); }
 }
 
 static void skin_pt(const MIk *ik, int i, double *out, double *nout)
@@ -486,7 +486,7 @@ void ik_surface(MIk *ik, const double *pose)
     for (int i = ik->n_torso; i < ik->n_torso + ik->n_skirt; i++) {
         double x[3], nn[3], xa[3], d[3];
         skin_pt(ik, i, x, nn); v3sub(xa, x, a);
-        double t = r_clampd(fma(xa[2], ba[2], fma(xa[0], ba[0], xa[1] * ba[1])) / den, 0.0, 1.0);
+        double t = r_clampd((xa[0] * ba[0] + xa[1] * ba[1] + xa[2] * ba[2]) / den, 0.0, 1.0);
         for (int c = 0; c < 3; c++) d[c] = x[c] - (a[c] + t * ba[c]);
         if (!(v3d_dot(d, nn) > 0.0)) continue;
         memcpy(ik->P + 3 * n, x, sizeof x); memcpy(ik->N + 3 * n, nn, sizeof nn); n++;
@@ -513,13 +513,13 @@ static void surface_update(MIk *ik, const double *pose)
 static inline double nn_f(const MIk *ik, const double *q, int j)
 {
     const double *p = ik->P + 3 * j;
-    return ik->pp[j] - 2.0 * fma(q[2], p[2], fma(q[1], p[1], q[0] * p[0]));
+    return ik->pp[j] - 2.0 * (q[0] * p[0] + q[1] * p[1] + q[2] * p[2]);
 }
 
 static inline double gp_f(const MIkGrid *g, const double *q, int t)
 {
     const double *e = g->gp + 4 * (size_t)t;
-    return e[3] - 2.0 * fma(q[2], e[2], fma(q[1], e[1], q[0] * e[0]));
+    return e[3] - 2.0 * (q[0] * e[0] + q[1] * e[1] + q[2] * e[2]);
 }
 
 static int nearest_grid(MIk *ik, const double *q, int seed)
@@ -684,7 +684,7 @@ static void common_move(const double *n, const double *c, int k, double *m)
         int ok = 1;
         for (int i = 0; i < k; i++) {
             const double *r = n + 3 * i;
-            ok &= fma(r[2], cand[t][2], fma(r[0], cand[t][0], r[1] * cand[t][1])) >= c[i] - 1e-6;
+            ok &= (r[0] * cand[t][0] + r[1] * cand[t][1] + r[2] * cand[t][2]) >= c[i] - 1e-6;
         }
         if (ok && (best < 0 || nm < bn)) { bn = nm; best = t; }
     }

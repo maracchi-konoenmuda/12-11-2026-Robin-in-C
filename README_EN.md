@@ -41,7 +41,7 @@
   - Analytical 2-bone foot-plant IK and spring physics for hair, ribbons, and skirt
   - Hand and forearm skirt collision correction (`H` / `J` live toggles)
   - Camera look-at, automatic & manual blinks, eye squash, idle eye glance, 14 face poses, and vowel mouth test
-- **Adaptive Multi-GPU Scaling**: Probes `GL_VENDOR`, `GL_RENDERER`, `GL_MAX_SAMPLES`, `GL_MAX_TEXTURE_SIZE`, and float render-target support at startup to pick `Ultra / High / Medium / Low` automatically—no NVIDIA GPU required.
+- **Adaptive Multi-GPU Scaling & Mobile Low-Spec Guardrails**: Probes GPU model, device RAM/cores, and in-app WebViews (WeChat, QQ, Bilibili, Douyin, Quark, UC, etc.) to pick `Ultra / High / Medium / Low / Eco` automatically—backed by a runtime FPS watchdog, 30/45/60 FPS mobile frame-rate governor, background tab hibernation, and proactive 1K/512px texture VRAM caps so budget phones stay cool and crash-free.
 - **Low-Overhead Rendering Pipeline**:
   - 32-bit `GL_R11F_G11F_B10F` HDR render targets (with graceful `RGBA16F` → `RGBA8` fallback)
   - Single-pass CPU geometry packing directly into the dynamic VBO + buffer orphaning to eliminate GPU stalls
@@ -69,7 +69,8 @@
 | **Ultra** (`F5`) | NVIDIA RTX/GTX, AMD RX, Intel Arc | 4x–8x | `R11F_G11F_B10F` | 4096² | 16+16 | 5×5 EEVEE Gaussian |
 | **High** (`F6`) | Apple M1–M4, Intel Iris Xe, AMD 680M/780M iGPU | 4x | `R11F_G11F_B10F` | 2048² | 16+16 | 3×3 EEVEE Gaussian |
 | **Medium** (`F7`) | Intel UHD, AMD Vega iGPU, flagship Adreno / Mali / Maleoon | 2x | `R11F_G11F_B10F` / `RGBA8` | 1024² | 8+8 | 3×3 EEVEE Gaussian |
-| **Low** (`F8`) | Older iGPUs, budget mobile GPUs, software fallbacks | Off | `RGBA8` | 512² | 4+4 | 1×1 sRGB OETF |
+| **Low** (`F8`) | Older iGPUs, mid-range mobile GPUs, in-app WebViews | HW backbuffer AA | Direct FB + GPU Skin | 512² (half-rate) | Fast 4-tap | 60 FPS |
+| **Eco** (`F9`) | Budget/low-RAM phones, constrained WebViews, software GL | HW backbuffer AA | Direct FB + GPU Skin (outlines on) | Off (cel/SDF bands) | Off | 60 FPS + DRS |
 
 ---
 
@@ -118,7 +119,7 @@ python -m http.server 8080 --directory web
 | | `Shift + Enter` · `U` · `I` · `X` | Hold gesture · Release · Idle · Interrupt |
 | **Face & Switches** | `L` / `F` / `B` / `A` / `M` | Look-at / Cycle 14 face poses / Blink / Auto-blink / Vowel mouth test |
 | | `H` / `J` · `K` / `O` · `Space` | Skirt hand/forearm collision · Eye squash/glance · Pause/resume |
-| **GPU Tier** | `F5` / `F6` / `F7` / `F8` | Live switch `Ultra` / `High` / `Medium` / `Low` (native) |
+| **GPU Tier** | `F5` / `F6` / `F7` / `F8` / `F9` | Live switch `Ultra` / `High` / `Medium` / `Low` / `Eco` (native) |
 
 ---
 

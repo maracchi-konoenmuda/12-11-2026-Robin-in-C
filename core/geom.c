@@ -1,6 +1,9 @@
 /* geom.c: portable pure-C11 CPU geometry, material/slot packing, FrameCB/shadow math, orbit camera. */
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 #include "geom.h"
 #include "rmath.h"
 
@@ -74,10 +77,27 @@ static void m_inv_affine(float out[16], const float m[16]) {
 }
 
 static inline float acos_approx(float x) {
-    float f = fabsf(x), m = (f < 1.0f) ? 1.0f - (1.0f - f) : 1.0f;
-    float a = sqrtf(1.0f - m) * (1.5707963267f + m * (-0.213300989f + m * (0.077980478f + m * -0.02164095f)));
+    float f = fabsf(x), om = (f < 1.0f) ? (1.0f - f) : 0.0f;
+    float m = 1.0f - om;
+    float a = sqrtf(om) * (1.5707963267f + m * (-0.213300989f + m * (0.077980478f + m * -0.02164095f)));
     return x < 0.0f ? (float)M_PI - a : a;
 }
+
+#ifdef __wasm_simd128__
+/* 4-wide SIMD128 simultaneous arccos polynomial: evaluates 4 corner angles in 1 vector sqrt + 3 FMAs */
+static inline v128_t acos_approx_x4(v128_t x) {
+    v128_t one = wasm_f32x4_splat(1.0f), zero = wasm_f32x4_splat(0.0f);
+    v128_t f = wasm_f32x4_abs(x);
+    v128_t m = wasm_f32x4_pmin(f, one);
+    v128_t s = wasm_f32x4_sqrt(wasm_f32x4_pmax(wasm_f32x4_sub(one, m), zero));
+    v128_t p = wasm_f32x4_add(wasm_f32x4_splat(0.077980478f), wasm_f32x4_mul(m, wasm_f32x4_splat(-0.02164095f)));
+    p = wasm_f32x4_add(wasm_f32x4_splat(-0.213300989f), wasm_f32x4_mul(m, p));
+    p = wasm_f32x4_add(wasm_f32x4_splat(1.5707963267f), wasm_f32x4_mul(m, p));
+    v128_t a = wasm_f32x4_mul(s, p);
+    v128_t neg = wasm_f32x4_lt(x, zero);
+    return wasm_v128_bitselect(wasm_f32x4_sub(wasm_f32x4_splat((float)M_PI), a), a, neg);
+}
+#endif
 
 static void pos_aabb(const float *P, uint32_t n, float lo[3], float hi[3]) {
     lo[0] = lo[1] = lo[2] = 1e30f; hi[0] = hi[1] = hi[2] = -1e30f;
@@ -90,25 +110,98 @@ static void pos_aabb(const float *P, uint32_t n, float lo[3], float hi[3]) {
 
 static void geom_free(Geom *g) {
     free(g->poly_off); free(g->poly_pt); free(g->poly_vt);
-    free(g->onb); free(g->ref); free(g->oc); free(g->rest_fc); free(g->rest_tan_w);
-    free(g->pc_off); free(g->pc_c); free(g->pv_off); free(g->pv_v); free(g->cw);
+    free(g->onb); free(g->ref); free(g->pt_rigid_bone); free(g->poly_rigid);
+    free(g->oc); free(g->rest_fc); free(g->rest_rig); free(g->rest_tan_w);
+    free(g->pc_off); free(g->pc_c); free(g->pv_off); free(g->pv_v); free(g->cw); free(g->vf);
     memset(g, 0, sizeof *g);
 }
 
-static void geom_corner_terms(Geom *g, const float *P) {
+/* Direct cache-local polygon corner-angle scatter into g->vf[3 * n_points].
+ * Uses Cauchy-Schwarz unnormalized dot products + bit-level r_rsqrtf (zero sqrtf / zero fdiv),
+ * and skips polygons whose entire vertex neighborhood is SO(3)-rigidly bound to one bone. */
+static void geom_accum_vf(Geom *g, const float *P, const uint8_t *bone_rigid) {
     float edge[64 * 3];
+    float *vf = g->vf;
+    memset(vf, 0, (size_t)g->n_points * 3 * sizeof(float));
     for (uint32_t p = 0; p < g->n_polys; p++) {
         uint32_t o = g->poly_off[p], n = g->poly_off[p + 1] - o;
         const uint32_t *pt = g->poly_pt + o;
+        if (bone_rigid && g->poly_rigid && g->poly_rigid[p]) {
+            int b = g->pt_rigid_bone[pt[0]];
+            if (b >= 0 && bone_rigid[b]) continue;
+        }
         float fn[3];
         if (n == 3) {
-            const float *a = P + 3*pt[0], *b = P + 3*pt[1], *c = P + 3*pt[2];
-            float n1[3] = {a[0]-b[0], a[1]-b[1], a[2]-b[2]}, n2[3] = {b[0]-c[0], b[1]-c[1], b[2]-c[2]};
-            v3f_cross(fn, n1, n2); v3f_norm(fn);
+            uint32_t p0 = pt[0], p1 = pt[1], p2 = pt[2];
+            const float *a = P + 3*p0, *b = P + 3*p1, *c = P + 3*p2;
+            float e0[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]};
+            float e1[3] = {c[0]-b[0], c[1]-b[1], c[2]-b[2]};
+            float e2[3] = {a[0]-c[0], a[1]-c[1], a[2]-c[2]};
+            v3f_cross(fn, e0, e1);
+            float fn2 = v3f_dot(fn, fn);
+            float l0 = v3f_dot(e0, e0), l1 = v3f_dot(e1, e1), l2 = v3f_dot(e2, e2);
+            float p20 = l2 * l0, p01 = l0 * l1;
+#ifdef __wasm_simd128__
+            v128_t sq = wasm_f32x4_sqrt(wasm_f32x4_make(
+                fn2 > 1e-35f ? fn2 : 1.0f, p20 > 1e-35f ? p20 : 1.0f, p01 > 1e-35f ? p01 : 1.0f, 1.0f));
+            v128_t rcp = wasm_f32x4_div(wasm_f32x4_splat(1.0f), sq);
+            if (fn2 > 1e-35f) {
+                float inv = wasm_f32x4_extract_lane(rcp, 0);
+                fn[0] *= inv; fn[1] *= inv; fn[2] *= inv;
+            } else { fn[0] = fn[1] = 0.0f; fn[2] = 1.0f; }
+            float c0 = p20 > 1e-35f ? -v3f_dot(e2, e0) * wasm_f32x4_extract_lane(rcp, 1) : 1.0f;
+            float c1 = p01 > 1e-35f ? -v3f_dot(e0, e1) * wasm_f32x4_extract_lane(rcp, 2) : 1.0f;
+            v128_t ang = acos_approx_x4(wasm_f32x4_make(c0, c1, 1.0f, 1.0f));
+            float f0 = wasm_f32x4_extract_lane(ang, 0), f1 = wasm_f32x4_extract_lane(ang, 1);
+#else
+            if (fn2 > 1e-35f) { float inv = 1.0f / sqrtf(fn2); fn[0] *= inv; fn[1] *= inv; fn[2] *= inv; }
+            else { fn[0] = fn[1] = 0.0f; fn[2] = 1.0f; }
+            float c0 = p20 > 1e-35f ? -v3f_dot(e2, e0) / sqrtf(p20) : 1.0f;
+            float c1 = p01 > 1e-35f ? -v3f_dot(e0, e1) / sqrtf(p01) : 1.0f;
+            float f0 = acos_approx(c0), f1 = acos_approx(c1);
+#endif
+            float f2 = (float)M_PI - f0 - f1;
+            if (f2 < 0.0f) f2 = 0.0f;
+            vf[3*p0] += fn[0]*f0; vf[3*p0+1] += fn[1]*f0; vf[3*p0+2] += fn[2]*f0;
+            vf[3*p1] += fn[0]*f1; vf[3*p1+1] += fn[1]*f1; vf[3*p1+2] += fn[2]*f1;
+            vf[3*p2] += fn[0]*f2; vf[3*p2+1] += fn[1]*f2; vf[3*p2+2] += fn[2]*f2;
+            continue;
         } else if (n == 4) {
-            const float *a = P + 3*pt[0], *b = P + 3*pt[1], *c = P + 3*pt[2], *e = P + 3*pt[3];
+            uint32_t p0 = pt[0], p1 = pt[1], p2 = pt[2], p3 = pt[3];
+            const float *a = P + 3*p0, *b = P + 3*p1, *c = P + 3*p2, *e = P + 3*p3;
             float d1[3] = {a[0]-c[0], a[1]-c[1], a[2]-c[2]}, d2[3] = {b[0]-e[0], b[1]-e[1], b[2]-e[2]};
-            v3f_cross(fn, d1, d2); v3f_norm_mul(fn);
+            v3f_cross(fn, d1, d2);
+            float fn2 = v3f_dot(fn, fn);
+            if (fn2 > 1e-35f) { float inv = 1.0f / sqrtf(fn2); fn[0] *= inv; fn[1] *= inv; fn[2] *= inv; }
+            else { fn[0] = fn[1] = 0.0f; fn[2] = 1.0f; }
+            float e0[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]};
+            float e1[3] = {c[0]-b[0], c[1]-b[1], c[2]-b[2]};
+            float e2[3] = {e[0]-c[0], e[1]-c[1], e[2]-c[2]};
+            float e3[3] = {a[0]-e[0], a[1]-e[1], a[2]-e[2]};
+            float q0 = v3f_dot(e0, e0), q1 = v3f_dot(e1, e1), q2 = v3f_dot(e2, e2), q3 = v3f_dot(e3, e3);
+#ifdef __wasm_simd128__
+            v128_t qv = wasm_f32x4_make(q0, q1, q2, q3);
+            v128_t valid = wasm_f32x4_gt(qv, wasm_f32x4_splat(1e-35f));
+            v128_t safe_q = wasm_v128_bitselect(qv, wasm_f32x4_splat(1.0f), valid);
+            v128_t iv = wasm_v128_and(wasm_f32x4_div(wasm_f32x4_splat(1.0f), wasm_f32x4_sqrt(safe_q)), valid);
+            v128_t iv_prev = wasm_i32x4_shuffle(iv, iv, 3, 0, 1, 2);
+            v128_t dots = wasm_f32x4_make(-v3f_dot(e3, e0), -v3f_dot(e0, e1), -v3f_dot(e1, e2), -v3f_dot(e2, e3));
+            v128_t ang = acos_approx_x4(wasm_f32x4_mul(dots, wasm_f32x4_mul(iv_prev, iv)));
+            float f0 = wasm_f32x4_extract_lane(ang, 0), f1 = wasm_f32x4_extract_lane(ang, 1);
+            float f2 = wasm_f32x4_extract_lane(ang, 2), f3 = wasm_f32x4_extract_lane(ang, 3);
+#else
+            float i0 = q0 > 1e-35f ? 1.0f / sqrtf(q0) : 0.0f, i1 = q1 > 1e-35f ? 1.0f / sqrtf(q1) : 0.0f;
+            float i2 = q2 > 1e-35f ? 1.0f / sqrtf(q2) : 0.0f, i3 = q3 > 1e-35f ? 1.0f / sqrtf(q3) : 0.0f;
+            float f0 = acos_approx(-v3f_dot(e3, e0) * (i3 * i0));
+            float f1 = acos_approx(-v3f_dot(e0, e1) * (i0 * i1));
+            float f2 = acos_approx(-v3f_dot(e1, e2) * (i1 * i2));
+            float f3 = acos_approx(-v3f_dot(e2, e3) * (i2 * i3));
+#endif
+            vf[3*p0] += fn[0]*f0; vf[3*p0+1] += fn[1]*f0; vf[3*p0+2] += fn[2]*f0;
+            vf[3*p1] += fn[0]*f1; vf[3*p1+1] += fn[1]*f1; vf[3*p1+2] += fn[2]*f1;
+            vf[3*p2] += fn[0]*f2; vf[3*p2+1] += fn[1]*f2; vf[3*p2+2] += fn[2]*f2;
+            vf[3*p3] += fn[0]*f3; vf[3*p3+1] += fn[1]*f3; vf[3*p3+2] += fn[2]*f3;
+            continue;
         } else {
             fn[0] = fn[1] = fn[2] = 0.0f;
             const float *vp = P + 3*pt[n - 1];
@@ -117,34 +210,40 @@ static void geom_corner_terms(Geom *g, const float *P) {
                 fn[0] += (vp[1]-vc[1])*(vp[2]+vc[2]); fn[1] += (vp[2]-vc[2])*(vp[0]+vc[0]); fn[2] += (vp[0]-vc[0])*(vp[1]+vc[1]);
                 vp = vc;
             }
-            v3f_norm_mul(fn);
+            v3f_norm(fn);
         }
         if (fn[0] == 0.0f && fn[1] == 0.0f && fn[2] == 0.0f) fn[2] = 1.0f;
-        uint32_t nall = n; if (n > 64) n = 64;
+        if (n > 64) n = 64;
         for (uint32_t i = 0; i < n; i++) {
             const float *a = P + 3*pt[i], *b = P + 3*pt[(i + 1) % n];
             float *e = edge + 3*i;
             e[0] = b[0] - a[0]; e[1] = b[1] - a[1]; e[2] = b[2] - a[2];
             v3f_norm(e);
         }
-        float *w = g->cw + 3 * (size_t)o;
         for (uint32_t i = 0; i < n; i++) {
             const float *en = edge + 3*i, *ep = edge + 3*((i + n - 1) % n);
             float f = acos_approx(-v3f_dot(ep, en));
-            w[3*i] = fn[0]*f; w[3*i + 1] = fn[1]*f; w[3*i + 2] = fn[2]*f;
+            uint32_t qi = pt[i];
+            vf[3*qi] += fn[0]*f; vf[3*qi+1] += fn[1]*f; vf[3*qi+2] += fn[2]*f;
         }
-        for (uint32_t i = n; i < nall; i++) w[3*i] = w[3*i + 1] = w[3*i + 2] = 0.0f;
     }
 }
 
-static inline void geom_gather_vf(const Geom *g, const float *P, uint32_t q, float *v) {
-    float s[3] = {0, 0, 0};
-    for (uint32_t k = g->pc_off[q]; k < g->pc_off[q + 1]; k++) {
-        const float *w = g->cw + 3 * (size_t)g->pc_c[k];
-        s[0] += w[0]; s[1] += w[1]; s[2] += w[2];
+static inline void geom_norm_vf(const Geom *g, const float *P, uint32_t q, float v[3]) {
+    const float *s = g->vf + 3 * (size_t)q;
+    float tmp[3] = { s[0], s[1], s[2] };
+    if (v3f_norm(tmp) <= 1e-35f) { memcpy(tmp, P + 3*q, 12); v3f_norm(tmp); }
+    memcpy(v, tmp, 12);
+}
+
+static inline void v3f_renorm_near1(float v[3]) {
+    float s = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+    if (fabsf(s - 1.0f) < 0.02f) {
+        float inv = 1.5f - 0.5f * s;
+        v[0] *= inv; v[1] *= inv; v[2] *= inv;
+    } else {
+        v3f_norm(v);
     }
-    if (v3f_norm(s) <= 1e-35f) { memcpy(s, P + 3*q, 12); v3f_norm(s); }
-    memcpy(v, s, 12);
 }
 
 static inline void frame_edge(const float *P, const float *N, uint32_t q, int32_t nb, float *E) {
@@ -269,13 +368,18 @@ static int geom_init(Geom *g, const BodyPack *pk, const uint8_t *buf, size_t len
         }
     }
     g->n_polys = npoly; g->n_corners = ncorner;
-    g->cw = malloc((size_t)ncorner * 3 * sizeof(float));
+    g->vf = calloc(np * 3 + 1, sizeof(float));
     g->pc_off = calloc(np + 1, sizeof(uint32_t)); g->pc_c = malloc(((size_t)ncorner + 1) * sizeof(uint32_t));
     g->pv_off = calloc(np + 1, sizeof(uint32_t)); g->pv_v = malloc((nv + 1) * sizeof(uint32_t));
+    g->pt_rigid_bone = malloc((np + 1) * sizeof(int32_t));
+    g->poly_rigid = calloc((size_t)npoly + 1, 1);
+    g->rest_rig = calloc(nv * 9 + 1, sizeof(float));
     uint32_t *fill = malloc((np + 1) * sizeof(uint32_t));
-    if (!g->cw || !g->pc_off || !g->pc_c || !g->pv_off || !g->pv_v || !fill) {
+    if (!g->vf || !g->pc_off || !g->pc_c || !g->pv_off || !g->pv_v ||
+        !g->pt_rigid_bone || !g->poly_rigid || !g->rest_rig || !fill) {
         free(fill); set_err(err, errlen, "out of memory"); goto fail;
     }
+    for (size_t q = 0; q < np; q++) g->pt_rigid_bone[q] = -1;
     for (uint32_t c = 0; c < ncorner; c++) g->pc_off[g->poly_pt[c] + 1]++;
     for (size_t v = 0; v < nv; v++) g->pv_off[vt_gp[v] + 1]++;
     for (size_t q = 0; q < np; q++) { g->pc_off[q + 1] += g->pc_off[q]; g->pv_off[q + 1] += g->pv_off[q]; }
@@ -287,8 +391,8 @@ static int geom_init(Geom *g, const BodyPack *pk, const uint8_t *buf, size_t len
 
     if (read_look_side(pk, rest_tan, buf, len, err, errlen) != 0) goto fail;
     const float *P = pk->pt_pos;
-    geom_corner_terms(g, P);
-    for (uint32_t q = 0; q < g->n_points; q++) geom_gather_vf(g, P, q, rest_vf + 3*q);
+    geom_accum_vf(g, P, NULL);
+    for (uint32_t q = 0; q < g->n_points; q++) geom_norm_vf(g, P, q, rest_vf + 3*q);
 
     float *best = tmp_e;
     for (size_t q = 0; q < np; q++) best[q] = -1.0f;
@@ -314,8 +418,117 @@ static int geom_init(Geom *g, const BodyPack *pk, const uint8_t *buf, size_t len
         v3f_cross(B, N, E);
         k[0] = v3f_dot(c, N); k[1] = v3f_dot(c, E); k[2] = v3f_dot(c, B);
         k[3] = v3f_dot(t, N); k[4] = v3f_dot(t, E); k[5] = v3f_dot(t, B);
+        if (v3f_dot(E, E) > 0.5f) {
+            v3f_norm(k);
+            float kd = v3f_dot(k + 3, k);
+            k[3] -= k[0]*kd; k[4] -= k[1]*kd; k[5] -= k[2]*kd;
+            v3f_norm(k + 3);
+        }
         g->rest_tan_w[v] = (t[3] > 0.0f) ? 1 : (t[3] < 0.0f ? -1 : 0);
     }
+
+    /* Precompute exact SO(3) rigid 1-ring invariance map + rest (cn, tan, sdir) frames */
+    int32_t *sb = malloc((np + 1) * sizeof(int32_t));
+    uint8_t *hd = calloc(np + 1, 1);
+    if (sb && hd) {
+        uint32_t K = pk->max_infl;
+        for (uint32_t s = 0; s < pk->n_shapes; s++) {
+            uint32_t p0 = pk->meshes[pk->shapes[s].mesh].point0;
+            const BodyDelta *dl = pk->deltas + pk->shapes[s].delta0;
+            for (uint32_t i = 0; i < pk->shapes[s].n_delta; i++) hd[p0 + dl[i].point] = 1;
+        }
+        for (size_t q = 0; q < np; q++) {
+            sb[q] = -1;
+            if (hd[q]) continue;
+            const uint16_t *bi = pk->pt_bone + q * K;
+            const float *wi = pk->pt_wgt + q * K;
+            int b = -1, cnt = 0;
+            for (uint32_t k = 0; k < K; k++) {
+                if (bi[k] != BODY_NO_BONE && wi[k] > 0.0001f) { b = (int)bi[k]; cnt++; }
+            }
+            if (cnt == 1) sb[q] = b;
+        }
+        int32_t *poly_b = malloc(((size_t)npoly + 1) * sizeof(int32_t));
+        if (poly_b) {
+            for (uint32_t p = 0; p < npoly; p++) {
+                uint32_t o = g->poly_off[p], n = g->poly_off[p + 1] - o;
+                int32_t b = n > 0 ? sb[g->poly_pt[o]] : -1;
+                for (uint32_t i = 1; b >= 0 && i < n; i++) if (sb[g->poly_pt[o + i]] != b) b = -1;
+                poly_b[p] = b;
+            }
+            /* Map each corner to its polygon index to verify 1-ring bone uniformity */
+            uint32_t *c_poly = malloc(((size_t)ncorner + 1) * sizeof(uint32_t));
+            if (c_poly) {
+                for (uint32_t p = 0; p < npoly; p++)
+                    for (uint32_t c = g->poly_off[p]; c < g->poly_off[p + 1]; c++) c_poly[c] = p;
+                for (size_t q = 0; q < np; q++) {
+                    int32_t b = sb[q];
+                    if (b < 0) continue;
+                    if (g->ref[q] >= 0 && sb[g->ref[q]] != b) continue;
+                    if (g->onb[q] >= 0 && sb[g->onb[q]] != b) continue;
+                    int ok = 1;
+                    for (uint32_t k = g->pc_off[q]; ok && k < g->pc_off[q + 1]; k++)
+                        if (poly_b[c_poly[g->pc_c[k]]] != b) ok = 0;
+                    if (ok) g->pt_rigid_bone[q] = b;
+                }
+                for (uint32_t p = 0; p < npoly; p++) {
+                    uint32_t o = g->poly_off[p], n = g->poly_off[p + 1] - o;
+                    int all_rig = n > 0;
+                    for (uint32_t i = 0; all_rig && i < n; i++)
+                        if (g->pt_rigid_bone[g->poly_pt[o + i]] < 0) all_rig = 0;
+                    g->poly_rigid[p] = (uint8_t)all_rig;
+                }
+                free(c_poly);
+            }
+            free(poly_b);
+        }
+        /* Store exact rest-pose corner (c, t, sdir) for all vertices (used by SO(3) rigid path and fast LBS path) */
+        for (uint32_t q = 0; q < g->n_points; q++) {
+            const float *N = rest_vf + 3*q, *E = tmp_e + 3*q;
+            float B[3], Es[3], Bs[3], s[3] = {0, 0, 0};
+            v3f_cross(B, N, E);
+            int ortho = v3f_dot(E, E) > 0.5f;
+            uint32_t j0 = g->pv_off[q], j1 = g->pv_off[q + 1];
+            for (uint32_t j = j0; j < j1; j++) {
+                uint32_t v = g->pv_v[j];
+                const float *k = g->rest_fc + 6 * (size_t)v;
+                float *rr = g->rest_rig + 9 * (size_t)v, *c = rr, *t = rr + 3;
+                for (int i = 0; i < 3; i++) {
+                    c[i] = k[0]*N[i] + k[1]*E[i] + k[2]*B[i];
+                    t[i] = k[3]*N[i] + k[4]*E[i] + k[5]*B[i];
+                }
+                if (ortho) {
+                    v3f_renorm_near1(c);
+                    float d = v3f_dot(t, c);
+                    t[0] -= c[0]*d; t[1] -= c[1]*d; t[2] -= c[2]*d;
+                    v3f_renorm_near1(t);
+                } else {
+                    v3f_norm(c);
+                    float d = v3f_dot(t, c);
+                    t[0] -= c[0]*d; t[1] -= c[1]*d; t[2] -= c[2]*d;
+                    v3f_norm(t);
+                }
+            }
+            if (j1 - j0 == 1 && g->pc_off[q + 1] > g->pc_off[q]) {
+                memcpy(s, g->rest_rig + 9 * (size_t)g->pv_v[j0], 12);
+            } else {
+                for (uint32_t k = g->pc_off[q]; k < g->pc_off[q + 1]; k++) {
+                    const float *n = g->rest_rig + 9 * (size_t)g->poly_vt[g->pc_c[k]];
+                    s[0] += n[0]; s[1] += n[1]; s[2] += n[2];
+                }
+                if (v3f_norm(s) <= 1e-35f) memcpy(s, N, sizeof s);
+            }
+            frame_edge(P, s, q, g->onb[q], Es);
+            v3f_cross(Bs, s, Es);
+            const float *oc = g->oc + 3 * (size_t)q;
+            float sdir[3] = { oc[0]*s[0] + oc[1]*Es[0] + oc[2]*Bs[0],
+                              oc[0]*s[1] + oc[1]*Es[1] + oc[2]*Bs[1],
+                              oc[0]*s[2] + oc[1]*Es[2] + oc[2]*Bs[2] };
+            v3f_renorm_near1(sdir);
+            for (uint32_t j = j0; j < j1; j++) memcpy(g->rest_rig + 9 * (size_t)g->pv_v[j] + 6, sdir, 12);
+        }
+    }
+    free(sb); free(hd);
     free(vt_gp); free(rest_cn); free(rest_tan); free(rest_vf); free(tmp_e);
     return 0;
 fail:
@@ -426,18 +639,51 @@ int geom_scene_init(GeomScene *sc, const BodyPack *pk, const uint8_t *buf, size_
 
 void geom_scene_free(GeomScene *sc) { if (!sc) return; geom_free(&sc->g); memset(sc, 0, sizeof *sc); }
 
-void geom_scene_build_vb(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr, float *out_13f_per_vert) {
-    (void)pk;
+void geom_scene_build_vb_ex(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
+                            float *out_13f_per_vert, int need_shell) {
     Geom *g = &sc->g;
     const float *P = fr->pos;
-    geom_corner_terms(g, P);
+    uint8_t bone_rig[512];
+    int use_rig = (pk && fr->deform && pk->n_bones <= sizeof(bone_rig) && g->pt_rigid_bone && g->rest_rig);
+    if (use_rig) {
+        for (uint32_t b = 0; b < pk->n_bones; b++) {
+            const float *D = fr->deform + 16 * (size_t)b;
+            float l0 = D[0]*D[0] + D[1]*D[1] + D[2]*D[2];
+            float l1 = D[4]*D[4] + D[5]*D[5] + D[6]*D[6];
+            float l2 = D[8]*D[8] + D[9]*D[9] + D[10]*D[10];
+            float d01 = D[0]*D[4] + D[1]*D[5] + D[2]*D[6];
+            float d02 = D[0]*D[8] + D[1]*D[9] + D[2]*D[10];
+            float d12 = D[4]*D[8] + D[5]*D[9] + D[6]*D[10];
+            bone_rig[b] = (uint8_t)(fabsf(l0 - 1.0f) < 1e-3f && fabsf(l1 - 1.0f) < 1e-3f &&
+                                    fabsf(l2 - 1.0f) < 1e-3f && fabsf(d01) < 1e-3f &&
+                                    fabsf(d02) < 1e-3f && fabsf(d12) < 1e-3f);
+        }
+    }
+    geom_accum_vf(g, P, use_rig ? bone_rig : NULL);
     for (uint32_t q = 0; q < g->n_points; q++) {
-        float N[3], E[3], B[3];
-        geom_gather_vf(g, P, q, N);
-        frame_edge(P, N, q, g->ref[q], E);
-        v3f_cross(B, N, E);
         const float *pq = P + 3 * (size_t)q;
         uint32_t j0 = g->pv_off[q], j1 = g->pv_off[q + 1];
+        int32_t rb = use_rig ? g->pt_rigid_bone[q] : -1;
+        if (rb >= 0 && bone_rig[rb]) {
+            /* Exact SO(3) rigid equivariance: rotate rest (c, t, sdir) directly by bone rotation */
+            const float *D = fr->deform + 16 * (size_t)rb;
+            for (uint32_t j = j0; j < j1; j++) {
+                uint32_t v = g->pv_v[j];
+                const float *rr = g->rest_rig + 9 * (size_t)v;
+                float *o = out_13f_per_vert + 13 * (size_t)v;
+                memcpy(o, pq, 12);
+                m4f_vec(o + 3, D, rr);
+                m4f_vec(o + 6, D, rr + 3);
+                o[9] = (float)g->rest_tan_w[v];
+                if (need_shell) m4f_vec(o + 10, D, rr + 6);
+            }
+            continue;
+        }
+        float N[3], E[3], B[3];
+        geom_norm_vf(g, P, q, N);
+        frame_edge(P, N, q, g->ref[q], E);
+        v3f_cross(B, N, E);
+        int ortho = (E[0]*E[0] + E[1]*E[1] + E[2]*E[2]) > 0.5f;
         for (uint32_t j = j0; j < j1; j++) {
             uint32_t v = g->pv_v[j];
             const float *k = g->rest_fc + 6 * (size_t)v;
@@ -447,24 +693,152 @@ void geom_scene_build_vb(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
                 c[i] = k[0]*N[i] + k[1]*E[i] + k[2]*B[i];
                 t[i] = k[3]*N[i] + k[4]*E[i] + k[5]*B[i];
             }
-            v3f_norm(c);
-            float d = v3f_dot(t, c);
-            t[0] -= c[0]*d; t[1] -= c[1]*d; t[2] -= c[2]*d;
-            v3f_norm(t);
+            if (ortho) {
+                v3f_renorm_near1(c);
+                float d = v3f_dot(t, c);
+                t[0] -= c[0]*d; t[1] -= c[1]*d; t[2] -= c[2]*d;
+                v3f_renorm_near1(t);
+            } else {
+                v3f_norm(c);
+                float d = v3f_dot(t, c);
+                t[0] -= c[0]*d; t[1] -= c[1]*d; t[2] -= c[2]*d;
+                v3f_norm(t);
+            }
             o[9] = (float)g->rest_tan_w[v];
         }
+        if (!need_shell) continue;
         float s[3] = {0, 0, 0};
-        for (uint32_t k = g->pc_off[q]; k < g->pc_off[q + 1]; k++) {
-            const float *n = out_13f_per_vert + 13 * (size_t)g->poly_vt[g->pc_c[k]] + 3;
-            s[0] += n[0]; s[1] += n[1]; s[2] += n[2];
+        if (j1 - j0 == 1 && g->pc_off[q + 1] > g->pc_off[q]) {
+            memcpy(s, out_13f_per_vert + 13 * (size_t)g->pv_v[j0] + 3, 12);
+        } else {
+            for (uint32_t k = g->pc_off[q]; k < g->pc_off[q + 1]; k++) {
+                const float *n = out_13f_per_vert + 13 * (size_t)g->poly_vt[g->pc_c[k]] + 3;
+                s[0] += n[0]; s[1] += n[1]; s[2] += n[2];
+            }
+            if (v3f_norm(s) <= 1e-35f) memcpy(s, N, sizeof s);
         }
-        if (v3f_norm(s) <= 1e-35f) memcpy(s, N, sizeof s);
         frame_edge(P, s, q, g->onb[q], E);
         v3f_cross(B, s, E);
         const float *oc = g->oc + 3 * (size_t)q;
         float sdir[3] = { oc[0]*s[0] + oc[1]*E[0] + oc[2]*B[0], oc[0]*s[1] + oc[1]*E[1] + oc[2]*B[1], oc[0]*s[2] + oc[1]*E[2] + oc[2]*B[2] };
-        v3f_norm(sdir);
+        v3f_renorm_near1(sdir);
         for (uint32_t j = j0; j < j1; j++) memcpy(out_13f_per_vert + 13 * (size_t)g->pv_v[j] + 10, sdir, 12);
+    }
+}
+
+void geom_scene_build_vb(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr, float *out_13f_per_vert) {
+    geom_scene_build_vb_ex(sc, pk, fr, out_13f_per_vert, 1);
+}
+
+#ifdef __wasm_simd128__
+static inline v128_t simd_m3_vec(v128_t c0, v128_t c1, v128_t c2, const float v[3]) {
+    v128_t r = wasm_f32x4_mul(c0, wasm_f32x4_splat(v[0]));
+    r = wasm_f32x4_add(r, wasm_f32x4_mul(c1, wasm_f32x4_splat(v[1])));
+    return wasm_f32x4_add(r, wasm_f32x4_mul(c2, wasm_f32x4_splat(v[2])));
+}
+static inline void simd_store3_renorm(float *dst, v128_t v, int need_norm) {
+    float tmp[4];
+    wasm_v128_store(tmp, v);
+    if (need_norm) v3f_renorm_near1(tmp);
+    dst[0] = tmp[0]; dst[1] = tmp[1]; dst[2] = tmp[2];
+}
+#endif
+
+/* Ultra-fast covariant LBS normal/tangent/shell VB builder (zero polygon loops, zero acos).
+ * Uses exact skinned/shape-keyed fr->pos and blends bone 3x3 rotations onto precomputed rest (c, t, sdir). */
+void geom_scene_build_vb_fast(GeomScene *sc, const BodyPack *pk, const BodyFrame *fr,
+                              float *out_13f_per_vert, int need_shell) {
+    Geom *g = &sc->g;
+    if (!pk || !fr->deform || !pk->pt_nbone || !pk->pt_bone_c || !pk->pt_wgt_c || !g->rest_rig) {
+        geom_scene_build_vb_ex(sc, pk, fr, out_13f_per_vert, need_shell);
+        return;
+    }
+    const float *P = fr->pos, *D = fr->deform;
+    const uint8_t *nb = pk->pt_nbone;
+    const uint16_t *bc = pk->pt_bone_c;
+    const float *wc = pk->pt_wgt_c;
+
+    for (uint32_t q = 0; q < g->n_points; q++, bc += 4, wc += 4) {
+        const float *pq = P + 3 * (size_t)q;
+        uint32_t j0 = g->pv_off[q], j1 = g->pv_off[q + 1];
+        uint8_t n = nb[q];
+#ifdef __wasm_simd128__
+        v128_t c0, c1, c2;
+        int need_norm = 0;
+        if (n == 1) {
+            const float *d = D + 16 * (size_t)bc[0];
+            c0 = wasm_v128_load(d); c1 = wasm_v128_load(d + 4); c2 = wasm_v128_load(d + 8);
+        } else if (n >= 2) {
+            const float *d0 = D + 16 * (size_t)bc[0], *d1 = D + 16 * (size_t)bc[1];
+            v128_t w0 = wasm_f32x4_splat(wc[0]), w1 = wasm_f32x4_splat(wc[1]);
+            c0 = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(d0),     w0), wasm_f32x4_mul(wasm_v128_load(d1),     w1));
+            c1 = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(d0 + 4), w0), wasm_f32x4_mul(wasm_v128_load(d1 + 4), w1));
+            c2 = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(d0 + 8), w0), wasm_f32x4_mul(wasm_v128_load(d1 + 8), w1));
+            if (n >= 3) {
+                const float *d2 = D + 16 * (size_t)bc[2]; v128_t w2 = wasm_f32x4_splat(wc[2]);
+                c0 = wasm_f32x4_add(c0, wasm_f32x4_mul(wasm_v128_load(d2),     w2));
+                c1 = wasm_f32x4_add(c1, wasm_f32x4_mul(wasm_v128_load(d2 + 4), w2));
+                c2 = wasm_f32x4_add(c2, wasm_f32x4_mul(wasm_v128_load(d2 + 8), w2));
+                if (n >= 4) {
+                    const float *d3 = D + 16 * (size_t)bc[3]; v128_t w3 = wasm_f32x4_splat(wc[3]);
+                    c0 = wasm_f32x4_add(c0, wasm_f32x4_mul(wasm_v128_load(d3),     w3));
+                    c1 = wasm_f32x4_add(c1, wasm_f32x4_mul(wasm_v128_load(d3 + 4), w3));
+                    c2 = wasm_f32x4_add(c2, wasm_f32x4_mul(wasm_v128_load(d3 + 8), w3));
+                }
+            }
+            need_norm = 1;
+        } else {
+            c0 = wasm_f32x4_make(1.0f, 0.0f, 0.0f, 0.0f);
+            c1 = wasm_f32x4_make(0.0f, 1.0f, 0.0f, 0.0f);
+            c2 = wasm_f32x4_make(0.0f, 0.0f, 1.0f, 0.0f);
+        }
+        for (uint32_t j = j0; j < j1; j++) {
+            uint32_t v = g->pv_v[j];
+            const float *rr = g->rest_rig + 9 * (size_t)v;
+            float *o = out_13f_per_vert + 13 * (size_t)v;
+            o[0] = pq[0]; o[1] = pq[1]; o[2] = pq[2];
+            simd_store3_renorm(o + 3, simd_m3_vec(c0, c1, c2, rr), need_norm);
+            simd_store3_renorm(o + 6, simd_m3_vec(c0, c1, c2, rr + 3), need_norm);
+            o[9] = (float)g->rest_tan_w[v];
+            if (need_shell) simd_store3_renorm(o + 10, simd_m3_vec(c0, c1, c2, rr + 6), need_norm);
+        }
+#else
+        float m[12];
+        int need_norm = 0;
+        if (n == 1) {
+            const float *d = D + 16 * (size_t)bc[0];
+            memcpy(m, d, sizeof m);
+        } else if (n >= 2) {
+            const float *d0 = D + 16 * (size_t)bc[0], *d1 = D + 16 * (size_t)bc[1];
+            float w0 = wc[0], w1 = wc[1];
+            for (int k = 0; k < 12; k++) m[k] = w0 * d0[k] + w1 * d1[k];
+            if (n >= 3) {
+                const float *d2 = D + 16 * (size_t)bc[2]; float w2 = wc[2];
+                for (int k = 0; k < 12; k++) m[k] += w2 * d2[k];
+                if (n >= 4) {
+                    const float *d3 = D + 16 * (size_t)bc[3]; float w3 = wc[3];
+                    for (int k = 0; k < 12; k++) m[k] += w3 * d3[k];
+                }
+            }
+            need_norm = 1;
+        } else {
+            memset(m, 0, sizeof m); m[0] = m[5] = m[10] = 1.0f;
+        }
+        for (uint32_t j = j0; j < j1; j++) {
+            uint32_t v = g->pv_v[j];
+            const float *rr = g->rest_rig + 9 * (size_t)v;
+            float *o = out_13f_per_vert + 13 * (size_t)v;
+            o[0] = pq[0]; o[1] = pq[1]; o[2] = pq[2];
+            m4f_vec(o + 3, m, rr);
+            m4f_vec(o + 6, m, rr + 3);
+            if (need_norm) { v3f_renorm_near1(o + 3); v3f_renorm_near1(o + 6); }
+            o[9] = (float)g->rest_tan_w[v];
+            if (need_shell) {
+                m4f_vec(o + 10, m, rr + 6);
+                if (need_norm) v3f_renorm_near1(o + 10);
+            }
+        }
+#endif
     }
 }
 
@@ -544,7 +918,7 @@ void geom_fill_frame_cb(const GeomScene *sc, const BodyPack *pk, const BodyFrame
     float kk = 0.5f * fabsf(v3f_dot(hx, L)), Lf[3] = { L[0] + kk*hy[0], L[1] + kk*hy[1], 1e-5f };
     v3f_norm(Lf);
     out->misc[0] = (float)(atan2(-(double)v3f_dot(Lf, hz), (double)v3f_dot(Lf, hy)) / M_PI);
-    out->misc[1] = th; out->misc[2] = v->time; out->misc[3] = 1.0f;
+    out->misc[1] = th; out->misc[2] = v->time; out->misc[3] = shadow_size > 0 ? 1.0f : 0.0f;
 
     float r = sc->shadow_radius, ssz = shadow_size > 0 ? (float)shadow_size : 4096.0f, texel = 2.0f * r / ssz;
     float up[3] = {0, 0, 1}, lx[3], ly[3];

@@ -23,6 +23,17 @@
       <span id="tier-badge">Auto</span>
     </div>
     <div id="status-line">Initializing...</div>
+    <div id="sw-warn" class="warn-banner" role="alert" hidden>
+      <div id="sw-warn-text" class="warn-text">
+        <strong>Software rendering detected</strong> — GPU hardware acceleration appears off. Eco protection is active; enable hardware acceleration in browser settings (<code>chrome://settings/system</code> or <code>edge://settings/system</code>) for full FPS.
+      </div>
+      <button id="sw-warn-close" type="button" class="warn-close" aria-label="Dismiss warning">&times;</button>
+    </div>
+    <div id="perf-warn" class="warn-banner info-banner" role="status" hidden>
+      <div id="perf-warn-text" class="warn-text"></div>
+      <button id="perf-warn-act" type="button" class="warn-act" hidden>Switch to Eco</button>
+      <button id="perf-warn-close" type="button" class="warn-close" aria-label="Dismiss notice">&times;</button>
+    </div>
   </div>
 
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
@@ -69,7 +80,8 @@
           <option value="1">Ultra (8× MSAA · 4K Shadow)</option>
           <option value="2">High (4× MSAA · 2K Shadow)</option>
           <option value="3">Medium (2× MSAA · 1K Shadow)</option>
-          <option value="4">Low (No MSAA · 512 Shadow)</option>
+          <option value="4">Low (Direct FB · 512 Shadow · 60 FPS)</option>
+          <option value="5">Eco (Direct FB · Outlines · 60 FPS)</option>
         </select>
         <div id="gpu-info" class="info-box">Detecting WebGL2 GPU...</div>
       </section>

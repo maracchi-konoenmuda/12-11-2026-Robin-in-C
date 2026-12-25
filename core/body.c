@@ -4,6 +4,9 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 _Static_assert(sizeof(BodyHeader) == 64, "BodyHeader");
 _Static_assert(sizeof(BodyToc) == 48, "BodyToc");
@@ -259,6 +262,38 @@ static int parse(BodyPack *pk, char *err, size_t errlen)
     CHECK(pk->rest_inv, "out of memory");
     for (uint32_t b = 0; b < pk->n_bones; b++)
         invert4d(pk->bones[b].rest, pk->rest_inv + 16 * b);
+
+    if (pk->max_infl <= 4 && pk->n_points > 0) {
+        size_t np = pk->n_points;
+        pk->pt_bone_c = calloc(np * 4, sizeof(uint16_t));
+        pk->pt_wgt_c  = calloc(np * 4, sizeof(float));
+        pk->pt_nbone  = calloc(np, 1);
+        CHECK(pk->pt_bone_c && pk->pt_wgt_c && pk->pt_nbone, "out of memory");
+        uint32_t K = pk->max_infl;
+        for (size_t p = 0; p < np; p++) {
+            const uint16_t *bi = pk->pt_bone + p * K;
+            const float *wi = pk->pt_wgt + p * K;
+            uint16_t *bo = pk->pt_bone_c + p * 4;
+            float *wo = pk->pt_wgt_c + p * 4;
+            float sum = 0.0f;
+            uint8_t cnt = 0;
+            for (uint32_t k = 0; k < K; k++) {
+                if (bi[k] != BODY_NO_BONE && wi[k] > 0.0f) {
+                    bo[cnt] = bi[k];
+                    wo[cnt] = wi[k];
+                    sum += wi[k];
+                    cnt++;
+                }
+            }
+            if (sum > 0.0001f && cnt > 0) {
+                float inv = 1.0f / sum;
+                for (uint8_t k = 0; k < cnt; k++) wo[k] *= inv;
+                pk->pt_nbone[p] = cnt;
+            } else {
+                pk->pt_nbone[p] = 0;
+            }
+        }
+    }
     return 0;
 }
 
@@ -319,7 +354,11 @@ int body_load_mem(BodyPack *pk, const uint8_t *buf, size_t len, const char *dir,
     return 0;
 }
 
-void body_free(BodyPack *pk) { free(pk->data); free(pk->rest_inv); memset(pk, 0, sizeof *pk); }
+void body_free(BodyPack *pk) {
+    free(pk->data); free(pk->rest_inv);
+    free(pk->pt_bone_c); free(pk->pt_wgt_c); free(pk->pt_nbone);
+    memset(pk, 0, sizeof *pk);
+}
 
 const char *body_str(const BodyPack *pk, uint32_t off) { return off < pk->strings_size ? pk->strings + off : ""; }
 
@@ -513,6 +552,15 @@ void body_attach_world(const BodyPack *pk, BodyFrame *fr)
     }
 }
 
+#ifdef __wasm_simd128__
+static inline v128_t simd_bone_pt(const float *d, v128_t vx, v128_t vy, v128_t vz)
+{
+    v128_t r = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(d), vx), wasm_v128_load(d + 12));
+    r = wasm_f32x4_add(r, wasm_f32x4_mul(wasm_v128_load(d + 4), vy));
+    return wasm_f32x4_add(r, wasm_f32x4_mul(wasm_v128_load(d + 8), vz));
+}
+#endif
+
 void body_skin_mesh(const BodyPack *pk, BodyFrame *fr, int mesh)
 {
     const BodyMesh *me = &pk->meshes[mesh];
@@ -532,31 +580,104 @@ void body_skin_mesh(const BodyPack *pk, BodyFrame *fr, int mesh)
     }
     if (shaped) src = sh;
 
-    const uint16_t *bi = pk->pt_bone + (uint64_t)p0 * K;
-    const float *wi = pk->pt_wgt + (uint64_t)p0 * K;
     const float *D = fr->deform;
     float *out = fr->pos + 3ull * p0;
+
+    if (pk->pt_nbone && pk->pt_bone_c && pk->pt_wgt_c) {
+        const uint8_t *nb = pk->pt_nbone + p0;
+        const uint16_t *bc = pk->pt_bone_c + 4ull * p0;
+        const float *wc = pk->pt_wgt_c + 4ull * p0;
+#ifdef __wasm_simd128__
+        for (uint32_t p = 0; p < np; p++, bc += 4, wc += 4) {
+            float x = src[3 * p], y = src[3 * p + 1], z = src[3 * p + 2];
+            float *o = out + 3 * p;
+            uint8_t n = nb[p];
+            if (n == 0) { o[0] = x; o[1] = y; o[2] = z; continue; }
+            v128_t vx = wasm_f32x4_splat(x), vy = wasm_f32x4_splat(y), vz = wasm_f32x4_splat(z);
+            v128_t r;
+            if (n == 1) {
+                r = simd_bone_pt(D + 16 * (uint32_t)bc[0], vx, vy, vz);
+            } else {
+                r = wasm_f32x4_mul(simd_bone_pt(D + 16 * (uint32_t)bc[0], vx, vy, vz), wasm_f32x4_splat(wc[0]));
+                r = wasm_f32x4_add(r, wasm_f32x4_mul(simd_bone_pt(D + 16 * (uint32_t)bc[1], vx, vy, vz), wasm_f32x4_splat(wc[1])));
+                if (n >= 3)
+                    r = wasm_f32x4_add(r, wasm_f32x4_mul(simd_bone_pt(D + 16 * (uint32_t)bc[2], vx, vy, vz), wasm_f32x4_splat(wc[2])));
+                if (n >= 4)
+                    r = wasm_f32x4_add(r, wasm_f32x4_mul(simd_bone_pt(D + 16 * (uint32_t)bc[3], vx, vy, vz), wasm_f32x4_splat(wc[3])));
+            }
+            if (p + 1 < np) {
+                wasm_v128_store(o, r);
+            } else {
+                o[0] = wasm_f32x4_extract_lane(r, 0);
+                o[1] = wasm_f32x4_extract_lane(r, 1);
+                o[2] = wasm_f32x4_extract_lane(r, 2);
+            }
+        }
+#else
+        for (uint32_t p = 0; p < np; p++, bc += 4, wc += 4) {
+            float x = src[3 * p], y = src[3 * p + 1], z = src[3 * p + 2];
+            float *o = out + 3 * p;
+            uint8_t n = nb[p];
+            if (n == 1) {
+                const float *d = D + 16 * (uint32_t)bc[0];
+                o[0] = d[0]*x + d[4]*y + d[8]*z + d[12];
+                o[1] = d[1]*x + d[5]*y + d[9]*z + d[13];
+                o[2] = d[2]*x + d[6]*y + d[10]*z + d[14];
+            } else if (n >= 2) {
+                const float *d0 = D + 16 * (uint32_t)bc[0], *d1 = D + 16 * (uint32_t)bc[1];
+                float w0 = wc[0], w1 = wc[1];
+                float ox = w0*(d0[0]*x + d0[4]*y + d0[8]*z + d0[12]) + w1*(d1[0]*x + d1[4]*y + d1[8]*z + d1[12]);
+                float oy = w0*(d0[1]*x + d0[5]*y + d0[9]*z + d0[13]) + w1*(d1[1]*x + d1[5]*y + d1[9]*z + d1[13]);
+                float oz = w0*(d0[2]*x + d0[6]*y + d0[10]*z + d0[14]) + w1*(d1[2]*x + d1[6]*y + d1[10]*z + d1[14]);
+                if (n >= 3) {
+                    const float *d2 = D + 16 * (uint32_t)bc[2]; float w2 = wc[2];
+                    ox += w2*(d2[0]*x + d2[4]*y + d2[8]*z + d2[12]);
+                    oy += w2*(d2[1]*x + d2[5]*y + d2[9]*z + d2[13]);
+                    oz += w2*(d2[2]*x + d2[6]*y + d2[10]*z + d2[14]);
+                    if (n >= 4) {
+                        const float *d3 = D + 16 * (uint32_t)bc[3]; float w3 = wc[3];
+                        ox += w3*(d3[0]*x + d3[4]*y + d3[8]*z + d3[12]);
+                        oy += w3*(d3[1]*x + d3[5]*y + d3[9]*z + d3[13]);
+                        oz += w3*(d3[2]*x + d3[6]*y + d3[10]*z + d3[14]);
+                    }
+                }
+                o[0] = ox; o[1] = oy; o[2] = oz;
+            } else {
+                o[0] = x; o[1] = y; o[2] = z;
+            }
+        }
+#endif
+        return;
+    }
+    const uint16_t *bi = pk->pt_bone + (uint64_t)p0 * K;
+    const float *wi = pk->pt_wgt + (uint64_t)p0 * K;
     for (uint32_t p = 0; p < np; p++, bi += K, wi += K) {
         float x = src[3 * p], y = src[3 * p + 1], z = src[3 * p + 2];
-        float m0 = 0, m1 = 0, m2 = 0, m4 = 0, m5 = 0, m6 = 0, m8 = 0, m9 = 0, m10 = 0, m12 = 0, m13 = 0, m14 = 0;
-        float contrib = 0.0f;
+        float *o = out + 3 * p;
+        if (K == 4 && bi[0] != BODY_NO_BONE && bi[1] == BODY_NO_BONE &&
+            bi[2] == BODY_NO_BONE && bi[3] == BODY_NO_BONE && wi[0] > 0.0001f) {
+            const float *d = D + 16 * (uint32_t)bi[0];
+            o[0] = d[0] * x + d[4] * y + d[8] * z + d[12];
+            o[1] = d[1] * x + d[5] * y + d[9] * z + d[13];
+            o[2] = d[2] * x + d[6] * y + d[10] * z + d[14];
+            continue;
+        }
+        float ox = 0.0f, oy = 0.0f, oz = 0.0f, contrib = 0.0f;
         for (uint32_t k = 0; k < K; k++) {
             uint32_t b = bi[k];
             if (b == BODY_NO_BONE) continue;
             float w = wi[k];
             const float *d = D + 16 * b;
-            m0 += w * d[0]; m1 += w * d[1]; m2 += w * d[2];
-            m4 += w * d[4]; m5 += w * d[5]; m6 += w * d[6];
-            m8 += w * d[8]; m9 += w * d[9]; m10 += w * d[10];
-            m12 += w * d[12]; m13 += w * d[13]; m14 += w * d[14];
+            ox += w * (d[0] * x + d[4] * y + d[8] * z + d[12]);
+            oy += w * (d[1] * x + d[5] * y + d[9] * z + d[13]);
+            oz += w * (d[2] * x + d[6] * y + d[10] * z + d[14]);
             contrib += w;
         }
-        float *o = out + 3 * p;
         if (contrib > 0.0001f) {
             float s = 1.0f / contrib;
-            o[0] = (m0 * x + m4 * y + m8 * z + m12) * s;
-            o[1] = (m1 * x + m5 * y + m9 * z + m13) * s;
-            o[2] = (m2 * x + m6 * y + m10 * z + m14) * s;
+            o[0] = ox * s;
+            o[1] = oy * s;
+            o[2] = oz * s;
         } else {
             o[0] = x; o[1] = y; o[2] = z;
         }

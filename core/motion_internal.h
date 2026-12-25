@@ -52,18 +52,36 @@ static inline void mm3s(double *c, int cs, const double *a, int as, const double
     double r[9];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
-            r[i * 3 + j] = fma(a[i * as + 2], b[2 * bs + j], fma(a[i * as + 1], b[bs + j], a[i * as] * b[j]));
+            r[i * 3 + j] = a[i * as] * b[j] + a[i * as + 1] * b[bs + j] + a[i * as + 2] * b[2 * bs + j];
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) c[i * cs + j] = r[i * 3 + j];
 }
 static inline void mm3(double *c, const double *a, const double *b) { mm3s(c, 3, a, 3, b, 3); }
+/* Fast row-major affine 3x4 matrix multiply (row 3 == [0, 0, 0, 1]): 36 ops instead of 64, zero software libm fma() calls */
+static inline void mm4_affine(double *c, const double *a, const double *b)
+{
+    double r[12];
+    for (int i = 0; i < 3; i++) {
+        double a0 = a[i * 4], a1 = a[i * 4 + 1], a2 = a[i * 4 + 2];
+        r[i * 4 + 0] = a0 * b[0] + a1 * b[4] + a2 * b[8];
+        r[i * 4 + 1] = a0 * b[1] + a1 * b[5] + a2 * b[9];
+        r[i * 4 + 2] = a0 * b[2] + a1 * b[6] + a2 * b[10];
+        r[i * 4 + 3] = a0 * b[3] + a1 * b[7] + a2 * b[11] + a[i * 4 + 3];
+    }
+    memcpy(c, r, sizeof r);
+    c[12] = c[13] = c[14] = 0.0; c[15] = 1.0;
+}
 static inline void mm4(double *c, const double *a, const double *b)
 {
+    if (a[12] == 0.0 && a[13] == 0.0 && a[14] == 0.0 && a[15] == 1.0 &&
+        b[12] == 0.0 && b[13] == 0.0 && b[14] == 0.0 && b[15] == 1.0) {
+        mm4_affine(c, a, b);
+        return;
+    }
     double r[16];
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++)
-            r[i * 4 + j] = fma(a[i * 4 + 3], b[12 + j], fma(a[i * 4 + 2], b[8 + j],
-                               fma(a[i * 4 + 1], b[4 + j], a[i * 4] * b[j])));
-    for (int i = 0; i < 16; i++) c[i] = r[i];
+            r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+    memcpy(c, r, sizeof r);
 }
 static inline void quat_to_m3(double *m, int rs, const double *q0)
 {
@@ -107,9 +125,9 @@ static inline void mrig_basis_one(const MRig *r, int b, const double *chan, doub
 static inline void mrig_fk_one(const MRig *r, int b, const double *basis, double *pose)
 {
     double m[16];
-    mm4(m, r->rel + 16 * b, basis + 16 * b);
+    mm4_affine(m, r->rel + 16 * b, basis + 16 * b);
     int p = r->parent[b];
-    if (p >= 0) mm4(pose + 16 * b, pose + 16 * p, m);
+    if (p >= 0) mm4_affine(pose + 16 * b, pose + 16 * p, m);
     else memcpy(pose + 16 * b, m, sizeof m);
 }
 

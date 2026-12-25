@@ -40,6 +40,8 @@ jobs:
           mkdir -p _site
           cp web/index.html web/style.css web/app.js web/manifest.webmanifest web/robin.js web/robin.wasm _site/
           cp -r web/assets _site/assets
+          gzip -9 -k _site/assets/robin.pack
+          python3 -c "import json, os; p='_site/assets/manifest.json'; m=json.load(open(p)); m['pack']['gz_file']='robin.pack.gz'; m['pack']['gz_bytes']=os.path.getsize('_site/assets/robin.pack.gz'); json.dump(m, open(p,'w'), indent=2)"
           sed -i "s|href=\"style.css\"|href=\"style.css?v=${VER}\"|g; s|src=\"robin.js\"|src=\"robin.js?v=${VER}\"|g; s|src=\"app.js\"|src=\"app.js?v=${VER}\"|g; s|</head>|<script>window.__ROBIN_VER__='${VER}';</script>\n</head>|" _site/index.html
           test -f _site/index.html
           test -f _site/robin.js
